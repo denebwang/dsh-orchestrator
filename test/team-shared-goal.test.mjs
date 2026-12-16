@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { createDelegateTool } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
-import { SESSION_TOOLS_NAMESPACE } from '../lib/session-tools.js'
+import { SESSION_TOOLS_NAMESPACE, setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 
 // Load the real plugin assembly without requiring the desktop host packages.
 const modules = {
@@ -34,7 +34,7 @@ function declarations(t, { agentTeams, sessionStorage = false } = {}) {
   const registered = new Map([[TEAM_CREATE, { name: TEAM_CREATE, description: 'Host Team creation' }]])
   const services = new Map()
   const disposers = []
-  const config = { allowedTools: [...toolsWithTeam], superviseEnabled: false }
+  const config = { enabled: true, allowedTools: [...toolsWithTeam], superviseEnabled: false }
   if (agentTeams !== undefined) services.set('agentTeams', agentTeams)
   if (sessionStorage) {
     services.set('typert', { register: () => () => {} })
@@ -78,6 +78,8 @@ function declarations(t, { agentTeams, sessionStorage = false } = {}) {
     logger: { info() {}, warn() {} },
   }
   apply(ctx, config)
+  // Legacy fixture compatibility for tests written before per-session opt-in.
+  setSessionDispatchResolverForTests(ctx, () => config.enabled === true)
   t.after(async () => {
     for (const dispose of disposers.reverse()) {
       if (typeof dispose === 'function') await dispose()

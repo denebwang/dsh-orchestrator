@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { PEER_CONSULT_SOURCE_KIND } from '../lib/read-index.js'
-import { SESSION_TOOLS_DOMAIN, SESSION_TOOLS_NAMESPACE } from '../lib/session-tools.js'
+import { SESSION_TOOLS_DOMAIN, SESSION_TOOLS_NAMESPACE, setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 import { encodeRecordKey } from '../lib/state-store.js'
 import { NATIVE_TEAM_TOOLS } from '../lib/tool-surface.js'
 
@@ -39,7 +39,7 @@ const drain = () => new Promise((resolve) => setImmediate(resolve))
 const hasConflict = (owner) => (error) => error?.code === 'write-scope-conflict' &&
   error.details.some((row) => row.owner === owner)
 
-function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, config: overrides = {} } = {}) {
+function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, config: overrides = {}, legacyFixture = true } = {}) {
   const cwd = mkdtempSync(path.join(os.tmpdir(), 'dsh-phase1-'))
   const names = [...DEFAULT_ALLOWED_TOOLS, ...team, 'subagent_fork', 'workflow']
   const subscriptions = new Map()
@@ -49,7 +49,9 @@ function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, co
   const prompts = []
   const starts = []
   const disposers = []
-  const config = { superviseIntervalSeconds: 10, ...overrides }
+  // These integration fixtures opt in with the legacy global default so the
+  // pre-existing dispatch scenarios stay enabled; session-only switches are tested explicitly.
+  const config = { enabled: true, superviseIntervalSeconds: 10, ...overrides }
   const guards = new Map()
   const removed = []
   const replacements = []
@@ -126,6 +128,9 @@ function harness(t, { onStart, onPrompt, team = NATIVE_TEAM_TOOLS, host = {}, co
   }
   ctx.get ??= (name) => ctx[name]
   apply(ctx, config)
+  // Legacy fixture: unrecorded roots follow this test's simulated global switch.
+  // Explicit session dispatch records still win in the new behavior tests.
+  if (legacyFixture) setSessionDispatchResolverForTests(ctx, () => config.enabled === true)
   t.after(async () => {
     for (const dispose of disposers.reverse()) if (typeof dispose === 'function') await dispose()
     rmSync(cwd, { recursive: true, force: true })
@@ -216,6 +221,50 @@ test('phase 1: installed gate and definitions follow native Team catalog and liv
   assert.deepEqual(h.definitions(), [...available, 'workflow'])
   h.config.allowedTools = []
   assert.deepEqual(h.definitions(), [])
+})
+
+test('phase 1: dispatch is off by default and a legacy global enabled:true cannot opt sessions in', async (t) => {
+  const storage = sessionStorage()
+  const h = harness(t, {
+    legacyFixture: false,
+    host: { ...storage.host },
+    config: { enabled: true, allowedTools: ['delegate', 'orchestrate'], superviseEnabled: false },
+  })
+  const a = h.makeRoot('local-A')
+  const b = h.makeRoot('B')
+  const assertDisabled = async (agent) => {
+    for (const name of ['delegate', 'orchestrate']) {
+      await assert.rejects(h.toolSpecs.get(name).execute({}, { agent }), /disabled while dispatch mode is off/)
+    }
+  }
+  await assertDisabled(a)
+  await assertDisabled(b)
+  assert.equal(h.definitions(a).includes('delegate'), false, 'dispatch tools are hidden while off')
+  assert.equal(h.definitions(a).includes('orchestrate'), false, 'the legacy global value is not rendered as active either')
+  const before = await storage.remote.get(a.id)
+  assert.equal(before.config.enabled, false)
+  assert.equal((await storage.remote.get(b.id)).config.enabled, false)
+
+  // Only A's explicit manual opt-in opens its own gate.
+  const opted = await storage.remote.setDispatch(a.id, true, before.revision)
+  assert.equal(opted.config.enabled, true)
+  assert.equal(opted.enabled, false, 'dispatch opt-in is independent of the snapshot scope')
+  assert.equal(h.definitions(a).includes('delegate'), true)
+  assert.equal(h.definitions(a).includes('orchestrate'), true)
+  await assertDisabled(b)
+
+  // Flipping even the legacy global switch both ways cannot alter A or B.
+  h.config.enabled = false
+  assert.equal(h.definitions(a).includes('delegate'), true)
+  await assertDisabled(b)
+  h.config.enabled = true
+  assert.equal(h.definitions(a).includes('orchestrate'), true)
+  await assertDisabled(b)
+
+  const off = await storage.remote.setDispatch(a.id, false, opted.revision)
+  assert.equal(off.config.enabled, false)
+  await assertDisabled(a)
+  assert.equal(h.definitions(a).includes('delegate'), false)
 })
 
 function sessionStorage(rows = new Map()) {
@@ -316,7 +365,8 @@ test('one session override drives declarations, delegate descriptions and direct
   assert.equal(cleared.enabled, false)
   assert.deepEqual(h.definitions(a), ['delegate'])
   assert.deepEqual(h.config.allowedTools, ['delegate'])
-  assert.equal(rows.size, 0)
+  assert.equal(rows.size, 1, 'clearing the snapshot keeps only the frozen per-session dispatch record')
+  assert.deepEqual([...rows.values()][0].config, {})
 })
 
 test('the outer PTC guard leaves sandbox requests to DSH and still scans the program', (t) => {
@@ -407,7 +457,13 @@ test('a confirmed local Dispatch switch controls native and PTC read guards for 
   assert.equal((await remote.get(session.id)).config.enabled, false)
   assert.equal((await remote.get(other.session.id)).config.enabled, true)
   checkScope(other, true)
-  await remote.clear(session.id, local.revision)
+  const cleared = await remote.clear(session.id, local.revision)
+  assert.equal(cleared.enabled, false, 'only the session-only settings scope was cleared')
+  assert.equal(cleared.config.enabled, false, 'clearing settings must not re-enable dispatch')
+  checkScope(h.parent, false)
+  checkScope(other, true)
+  const reopened = await remote.setDispatch(session.id, true, cleared.revision)
+  assert.equal(reopened.config.enabled, true)
   checkScope(h.parent, true)
 })
 
@@ -541,7 +597,8 @@ test('ADR-0009: scenario prompts isolate session overrides and immediately inher
   assert.equal(cleared.enabled, false)
   assert.match(promptFor(a), /全局审查/)
   assert.equal(promptFor(a), promptFor(b))
-  assert.equal(storage.rows.size, 0)
+  assert.equal(storage.rows.size, 1, 'clearing settings keeps the per-session dispatch record')
+  assert.deepEqual([...storage.rows.values()][0].config, {})
 })
 
 test('read-only dispatch is opt-in for the model schema, execution and guidance', async (t) => {

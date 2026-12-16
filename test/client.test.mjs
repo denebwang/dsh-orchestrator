@@ -1459,6 +1459,7 @@ const sessionDefaults = (allowedTools = []) => ({
   readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
   mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
   workerRoute: null, workerAgentPreset: '', scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
+  scenarioRoutingPresets: [], scenarioRoutingActivePreset: '',
   superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
   superviseUnlimited: false, allowedTools,
 })
@@ -1498,7 +1499,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
         const expected = createSessionToolsDescriptors()
         assert.deepEqual(plain(contribution.descriptors), plain(expected))
         assert.deepEqual(plain(contribution.descriptors.map(({ method }) => method)), [
-          'get', 'set', 'setConfig', 'clear', 'getWorkspaceRouting', 'setWorkspaceRouting',
+          'get', 'set', 'setConfig', 'setDispatch', 'clear', 'getWorkspaceRouting', 'setWorkspaceRouting',
         ])
         for (const [i, descriptor] of expected.entries()) {
           const client = contribution.descriptors[i]
@@ -1509,6 +1510,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
               sessionId: 'S1', allowedTools: ['a', 'a', 'b'], expectedRevision: 1,
               config: workspace ? { enabled: true, entries: [workspaceEntry] }
                 : { allowedTools: ['a', 'b'], readOnlyEnabled: true },
+              enabled: true,
             }[param.name]
             assert.deepEqual(plain(parse(fromWire(sample))), plain(param.codec.create().parse(sample)))
             assert.throws(() => parse(undefined), { name: 'TypeError' })
@@ -1581,7 +1583,7 @@ test('session config codecs match the backend contract and reject main routes', 
     assert.throws(() => parse(fromWire(input)), { name: 'TypeError' })
     assert.throws(() => serverParse(input), TypeError)
   }
-  for (const method of ['get', 'set', 'setConfig', 'clear']) {
+  for (const method of ['get', 'set', 'setConfig', 'setDispatch', 'clear']) {
     const clientParse = client[method].result.create().parse
     const backendParse = server[method].result.create().parse
     const input = sessionState('S1', true, [], 2, true, valid[0][0])
@@ -1614,7 +1616,7 @@ test('delegate history has a strict boolean codec and safe global defaults', () 
     assert.throws(() => parse(fromWire({ [name]: true })), { name: 'TypeError' })
   }
   const config = sessionDefaults()
-  for (const descriptor of descriptors.filter(({ method }) => ['get', 'set', 'setConfig', 'clear'].includes(method))) {
+  for (const descriptor of descriptors.filter(({ method }) => ['get', 'set', 'setConfig', 'setDispatch', 'clear'].includes(method))) {
     assert.equal(descriptor.result.mode, 'strict')
     const parseResult = descriptor.result.create().parse
     const value = sessionState('S1', true, [], 2, true, { [HISTORY_FIELD]: true })
@@ -2259,7 +2261,7 @@ test('the Dispatch switch displays the last confirmed session value while writes
   const calls = []
   const panel = mountAllowed(global, { sessionId: 'blank-A', sessionRemote: {
     async call(method, id, patch, revision) {
-      if (method === 'get') return sessionState(id, false, [], 1)
+      if (method === 'get') return sessionState(id, false, [], 1, true, { enabled: false })
       calls.push({ method, id, patch: plain(patch), revision })
       return calls.length === 1 ? snapshot.promise : field.promise
     },
@@ -2267,17 +2269,21 @@ test('the Dispatch switch displays the last confirmed session value while writes
   t.after(panel.view.unmount)
   const dispatch = () => nodes(panel.picker.tree).find((node) => node.props?.field === 'enabled').props
   await settleSessionPanel()
-  const enabling = changeBox(panel.session(), true)
-  assert.equal(panel.session().props.checked, false)
+  assert.equal(dispatch().checked, false)
+  assert.equal(dispatch().disabled, false)
+  const enabling = dispatch().onChange(true)
+  assert.equal(dispatch().checked, false, 'last confirmed session value stays visible while saving')
   assert.equal(dispatch().disabled, true)
-  snapshot.resolve(sessionState('blank-A', true, [], 2, true, calls[0].patch))
+  snapshot.resolve(sessionState('blank-A', false, [], 2, true, { enabled: true }))
   await enabling
-  assert.equal(panel.session().props.checked, true)
+  assert.equal(dispatch().checked, true)
+  assert.equal(dispatch().disabled, false)
   const disabling = dispatch().onChange(false)
   assert.equal(dispatch().checked, true)
   assert.equal(dispatch().disabled, true)
-  assert.deepEqual(calls[1], { method: 'setConfig', id: 'blank-A', patch: { enabled: false }, revision: 2 })
-  field.resolve(sessionState('blank-A', true, [], 3, true, { ...calls[0].patch, enabled: false }))
+  assert.deepEqual(calls[0], { method: 'setDispatch', id: 'blank-A', patch: true, revision: 1 })
+  assert.deepEqual(calls[1], { method: 'setDispatch', id: 'blank-A', patch: false, revision: 2 })
+  field.resolve(sessionState('blank-A', false, [], 3, true, { enabled: false }))
   await disabling
   assert.equal(dispatch().checked, false)
   assert.equal(dispatch().disabled, false)
@@ -2531,12 +2537,16 @@ test('more settings has a centered body portal and dismisses independently by Es
 function fakeScenarioRemote(initial = {}) {
   const scope = fakeScope({ initial: {
     scenarioRoutingEnabled: initial.enabled === true, scenarioRoutingEntries: initial.entries ?? [],
+    ...(initial.presets ? { scenarioRoutingPresets: initial.presets } : {}),
+    ...(initial.activePreset ? { scenarioRoutingActivePreset: initial.activePreset } : {}),
   } })
   return {
     scope,
     get calls() {
       return scope.calls.map(({ ops }) => ['mutate', 'orch', Object.fromEntries(ops.map(({ path, value }) => [
-        path[0] === 'scenarioRoutingEnabled' ? 'enabled' : 'entries', plain(value),
+        { scenarioRoutingEnabled: 'enabled', scenarioRoutingEntries: 'entries',
+          scenarioRoutingPresets: 'presets', scenarioRoutingActivePreset: 'activePreset' }[path[0]] ?? path[0],
+        plain(value),
       ]))])
     },
     async call(method, id) {
@@ -3147,6 +3157,397 @@ test('scenario drafts stop at 64 rows and disabling preserves the last stored en
   assert.deepEqual(lastScenarioWrite(remote), { enabled: false, entries })
   assert.equal(panel.summary().props['data-enabled'], 'false')
   assert.equal(panel.openModal().items().length, 64)
+})
+
+test('named scenario presets copy, edit, rename and switch complete tables atomically', async (test) => {
+  const writes = []
+  const primary = { scenario: '代码审查', provider: 'provider', model: 'worker' }
+  const backup = { ...primary, provider: 'provider', model: 'alternate', reasoningEffort: 'high' }
+  const draft = mount(ScenarioDraft, scenarioDraftProps({
+    entries: [primary],
+    onSave: async (enabled, entries, library) => {
+      writes.push(plain({ enabled, entries, ...(library ? { library } : {}) }))
+      return null
+    },
+  }))
+  test.after(draft.unmount)
+  const echo = () => {
+    const latest = writes.at(-1)
+    draft.update({
+      entries: latest.entries, routingPresets: latest.library.presets,
+      routingActivePreset: latest.library.activePreset,
+    })
+  }
+  assert.deepEqual(plain(draft.tree.profiles.map(({ id, name }) => [id, name])),
+    [['__default__', 'scenarioRouting.defaultPreset']])
+  assert.equal(draft.tree.activeProfileId, '__default__')
+  assert.equal(draft.tree.rows[0].route.model, 'worker')
+
+  // Creating a preset starts from the full active table and persists the synthetic default.
+  const creating = draft.tree.createProfile('额度备用')
+  assert.equal(draft.tree.activeProfileId, 'preset-1')
+  assert.equal(draft.tree.profiles.length, 2)
+  await creating
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes.at(-1).entries, [primary])
+  assert.deepEqual(plain(writes.at(-1).library.presets.map(({ id, name, entries }) => [id, name, entries])), [
+    ['__default__', 'scenarioRouting.defaultPreset', [primary]],
+    ['preset-1', '额度备用', [primary]],
+  ])
+  assert.equal(writes.at(-1).library.activePreset, 'preset-1')
+  echo()
+  assert.deepEqual(plain(draft.tree.profiles.map(({ name }) => name)), ['scenarioRouting.defaultPreset', '额度备用'])
+
+  // Editing the active copy leaves the first preset untouched.
+  await draft.tree.update(draft.tree.rows[0].id, { route: { provider: 'provider', model: 'alternate', effort: 'high' } })
+  assert.deepEqual(writes.at(-1).entries, [backup])
+  assert.deepEqual(writes.at(-1).library.presets[0].entries, [primary])
+  assert.deepEqual(writes.at(-1).library.presets[1].entries, [backup])
+  echo()
+  assert.equal(draft.tree.rows[0].route.effort, 'high')
+
+  await draft.tree.createProfile('第三套')
+  echo()
+  assert.deepEqual(plain(draft.tree.profiles.map(({ id, name }) => [id, name])), [
+    ['__default__', 'scenarioRouting.defaultPreset'], ['preset-1', '额度备用'], ['preset-2', '第三套'],
+  ])
+  await draft.tree.renameProfile('preset-2', '应急切换')
+  assert.equal(writes.at(-1).library.presets[2].name, '应急切换')
+  assert.deepEqual(writes.at(-1).library.presets[2].entries, [backup])
+  assert.equal(writes.at(-1).library.activePreset, 'preset-2')
+  echo()
+  assert.equal(draft.tree.profiles[2].name, '应急切换')
+
+  // A single quick switch saves the destination's complete table and active id.
+  const switching = draft.tree.switchProfile('__default__')
+  assert.equal(draft.tree.activeProfileId, '__default__')
+  assert.deepEqual(plain(draft.tree.rows.map(({ scenario }) => scenario)), ['代码审查'])
+  assert.equal(draft.tree.rows[0].route.model, 'worker')
+  await switching
+  assert.deepEqual(writes.at(-1).entries, [primary])
+  assert.equal(writes.at(-1).library.activePreset, '__default__')
+  assert.deepEqual(writes.at(-1).library.presets[1].entries, [backup], 'switching preserved the edited backup')
+  echo()
+  assert.equal(draft.tree.rows[0].route.model, 'worker')
+
+  // Deleting an inactive preset keeps the active choice; deleting the last backup
+  // falls back to its neighbor and persists both the library and active id.
+  await draft.tree.deleteProfile('preset-2')
+  assert.deepEqual(writes.at(-1).library.presets.map(({ id }) => id), ['__default__', 'preset-1'])
+  assert.equal(writes.at(-1).library.activePreset, '__default__')
+  echo()
+  await draft.tree.switchProfile('preset-1')
+  echo()
+  await draft.tree.deleteProfile('preset-1')
+  assert.equal(draft.tree.activeProfileId, '__default__')
+  assert.equal(draft.tree.rows[0].route.model, 'worker')
+  assert.deepEqual(writes.at(-1).entries, [primary])
+  assert.deepEqual(writes.at(-1).library.presets.map(({ id }) => id), ['__default__'])
+  assert.equal(draft.tree.canDeleteProfile, false)
+  assert.equal(draft.tree.deleteProfile('__default__'), undefined)
+  echo()
+})
+
+test('routing preset limits disable creation and preserve at least one preset', () => {
+  const presets = Array.from({ length: 24 }, (_, index) => ({
+    id: 'p' + index, name: 'Preset ' + index, entries: [{ ...workspaceEntry, scenario: 'Scenario ' + index }],
+  }))
+  const draft = mount(ScenarioDraft, scenarioDraftProps({
+    entries: presets[0].entries, routingPresets: presets, routingActivePreset: 'p0',
+  }))
+  test.after(draft.unmount)
+  assert.equal(draft.tree.profiles.length, 24)
+  assert.equal(draft.tree.canCreateProfile, false)
+  assert.equal(draft.tree.canDeleteProfile, true)
+  assert.equal(draft.tree.createProfile('Overflow'), undefined)
+  assert.equal(draft.tree.renameProfile('p0', ' '.repeat(3)), undefined)
+  assert.equal(draft.tree.renameProfile('p0', 'x'.repeat(65)), undefined)
+  assert.equal(draft.tree.switchProfile('missing'), undefined)
+})
+
+test('failed preset create, switch, rename and delete roll back to the last confirmed state', async (test) => {
+  const daily = { id: 'daily', name: '日常在线', entries: [{ ...workspaceEntry, scenario: '代码审查', model: 'worker' }] }
+  const backup = { id: 'backup', name: '额度备用', entries: [{ ...workspaceEntry, scenario: '代码审查', model: 'alternate' }] }
+  const failing = scenarioDraftProps({
+    routingPresets: [daily, backup], routingActivePreset: 'daily', entries: daily.entries,
+    onSave: async () => 'disk refused',
+  })
+  const snapshot = (draft) => plain({
+    active: draft.tree.activeProfileId,
+    profiles: draft.tree.profiles.map(({ id, name, entries }) => [id, name, entries]),
+    rows: draft.tree.rows.map(({ scenario, route }) => [scenario, route.model]),
+    persisted: draft.tree.profiles.length > 0,
+  })
+  for (const [label, run] of [
+    ['switch', async (draft) => { await draft.tree.switchProfile('backup') }],
+    ['delete', async (draft) => { await draft.tree.deleteProfile('daily') }],
+    ['rename', async (draft) => { await draft.tree.renameProfile('daily', '新名称') }],
+  ]) {
+    const draft = mount(ScenarioDraft, failing)
+    const before = snapshot(draft)
+    await run(draft)
+    assert.deepEqual(snapshot(draft), before, `${label} rollback`)
+    assert.equal(draft.tree.activeProfileId, 'daily', label)
+    assert.equal(draft.tree.rows[0].route.model, 'worker', label)
+    assert.equal(draft.tree.problem, 'disk refused', label)
+    assert.equal(draft.tree.saving, false, label)
+    assert.equal(draft.tree.canCreateProfile, true, label)
+    assert.equal(draft.tree.canDeleteProfile, true, label)
+    draft.unmount()
+  }
+  // First-time persistence from the legacy flat table also rolls back completely.
+  const legacy = mount(ScenarioDraft, scenarioDraftProps({
+    entries: daily.entries, onSave: async () => 'disk refused',
+  }))
+  test.after(legacy.unmount)
+  assert.equal(legacy.tree.activeProfileId, '__default__')
+  await legacy.tree.createProfile('备用')
+  assert.equal(legacy.tree.profiles.length, 1)
+  assert.equal(legacy.tree.activeProfileId, '__default__')
+  assert.equal(legacy.tree.profiles[0].id, '__default__')
+  assert.equal(legacy.tree.rows[0].route.model, 'worker')
+  assert.equal(legacy.tree.problem, 'disk refused')
+  assert.equal(legacy.tree.saving, false)
+  assert.equal(legacy.tree.canDeleteProfile, false)
+})
+
+test('a failed preset save opens the workbench with the confirmed table and an unsaved status', async (test) => {
+  const review = { scenario: '代码审查', provider: 'provider', model: 'worker' }
+  const remote = fakeScenarioRemote({
+    enabled: true, entries: [review],
+    presets: [{ id: 'daily', name: '日常在线', entries: [review] }], activePreset: 'daily',
+  })
+  const dictionaries = workspaceTranslations(test)
+  const panel = mountScenarioSettings(test, {
+    sessionId: undefined, sessionRemote: remote, t: (key) => dictionaries.zh[key],
+  })
+  await settleSessionPanel()
+  const routing = () => nodes(panel.picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
+  remote.scope.mutate = async () => { throw new Error('disk refused') }
+  await nodes(panel.section.tree).find((node) => node.props?.['data-action'] === 'create-scenario-profile').props.onClick()
+  assert.ok(nodes(panel.picker.view.tree).some((node) => node.type === T.ScenarioRoutingModal))
+  assert.equal(routing().profiles.length, 1)
+  assert.equal(routing().activeProfileId, 'daily')
+  assert.equal(routing().rows[0].route.model, 'worker')
+  assert.equal(routing().problem, 'disk refused')
+  const modal = panel.openModal()
+  const status = modal.all().find((node) => node.props?.['data-save-status'] !== undefined)
+  assert.equal(status.props['data-save-status'], 'error')
+  assert.equal(status.kids[0], '未保存')
+})
+
+test('routing presets offer one-click switching in the panel and create, rename and delete in the workbench', async (test) => {
+  const review = { scenario: '代码审查', provider: 'provider', model: 'worker' }
+  const remote = fakeScenarioRemote({
+    enabled: true, entries: [review],
+    presets: [{ id: 'daily', name: '日常在线', entries: [review] }], activePreset: 'daily',
+  })
+  const dictionaries = workspaceTranslations(test)
+  const panel = mountScenarioSettings(test, {
+    sessionId: undefined, sessionRemote: remote, t: (key) => dictionaries.zh[key],
+  })
+  await settleSessionPanel()
+  const routing = () => nodes(panel.picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
+  assert.equal(routing().activeProfileId, 'daily')
+  assert.deepEqual(plain(routing().profiles.map(({ name }) => name)), ['日常在线'])
+  const quick = () => nodes(panel.section.tree).find((node) => node.props?.['data-field'] === 'scenario-profile-quick')
+  assert.equal(quick().props.value, 'daily')
+  assert.equal(quick().props.disabled, false)
+  assert.equal(quick().props.onChange, quick().props.onChange)
+  const createButton = () => nodes(panel.section.tree).find((node) => node.props?.['data-action'] === 'create-scenario-profile')
+  await createButton().props.onClick()
+  assert.ok(nodes(panel.picker.view.tree).some((node) => node.type === T.ScenarioRoutingModal),
+    'creating from the panel opens the workbench so the new preset can be named immediately')
+  const stored = () => remote.scope.getSnapshot().value
+  assert.equal(stored().scenarioRoutingPresets.length, 2)
+  const backupId = stored().scenarioRoutingActivePreset
+  assert.notEqual(backupId, 'daily')
+  assert.deepEqual(plain(stored().scenarioRoutingEntries), [review])
+  assert.equal(routing().activeProfileId, backupId)
+  assert.equal(routing().rows[0].route.model, 'worker')
+
+  // Rename in the workbench and switch back with the always-visible quick selector.
+  const modal = panel.openModal()
+  const nameInput = () => modal.all().find((node) => node.props?.['data-field'] === 'scenario-profile-name')
+  assert.ok(modal.all().some((node) => node.kids?.[0] === '预设名称'), 'the rename input has a visible label')
+  assert.equal(nameInput().props.value, '新预设')
+  nameInput().props.onChange({ target: { value: '  额度耗尽备用  ' } })
+  await nameInput().props.onBlur()
+  assert.equal(stored().scenarioRoutingPresets.find(({ id }) => id === backupId).name, '额度耗尽备用')
+  assert.deepEqual(plain(stored().scenarioRoutingPresets.find(({ id }) => id === backupId).entries), [review])
+  // Blank names restore the saved name and explain the validation instead of saving silently.
+  nameInput().props.onChange({ target: { value: '   ' } })
+  await nameInput().props.onBlur()
+  assert.equal(nameInput().props.value, '额度耗尽备用')
+  assert.equal(stored().scenarioRoutingPresets.find(({ id }) => id === backupId).name, '额度耗尽备用')
+  assert.ok(modal.all().some((node) => node.props?.['data-validation'] === 'profile-name' && node.props.role === 'alert'))
+  nameInput().props.onChange({ target: { value: '额度耗尽备用' } })
+  await quick().props.onChange({ target: { value: 'daily' } })
+  assert.equal(stored().scenarioRoutingActivePreset, 'daily')
+  assert.deepEqual(plain(stored().scenarioRoutingEntries), [review])
+  assert.equal(routing().activeProfileId, 'daily')
+
+  // Switch to the backup inside the modal, then delete it with the inline confirmation.
+  const profileSelect = () => modal.all().find((node) => node.props?.['data-field'] === 'scenario-profile')
+  assert.deepEqual(plain(profileSelect().kids[0]).map(({ props }) => props.value), ['daily', backupId])
+  await profileSelect().props.onChange({ target: { value: backupId } })
+  assert.equal(stored().scenarioRoutingActivePreset, backupId)
+  const deleteButton = () => modal.all().find((node) => node.props?.['data-action'] === 'delete-scenario-profile')
+  assert.equal(deleteButton().props.disabled, false)
+  deleteButton().props.onClick()
+  assert.equal(deleteButton().kids[0], '确认删除')
+  assert.equal(stored().scenarioRoutingPresets.length, 2, 'first click only arms the inline confirmation')
+  deleteButton().props.onClick()
+  await deleteButton().props.onClick()
+  assert.equal(stored().scenarioRoutingPresets.length, 1)
+  assert.equal(stored().scenarioRoutingActivePreset, 'daily')
+  assert.deepEqual(plain(stored().scenarioRoutingEntries), [review])
+  assert.equal(deleteButton().props.disabled, true)
+  assert.equal(stored().scenarioRoutingEnabled, true)
+  assert.equal(remote.calls.every(([, target]) => target === 'orch'), true)
+})
+
+test('session dispatch is opt-in, survives settings saves and scope clearing, and never writes the global switch', async (test) => {
+  const scope = fakeScope({ initial: {
+    allowedTools: ['delegate'], delegateInheritContextEnabled: true,
+    workerProvider: 'provider', workerModel: 'worker',
+  } })
+  const globalScenario = {
+    scenarioRoutingEnabled: true, scenarioRoutingEntries: [reviewRoute()],
+    scenarioRoutingPresets: [{ id: 'daily', name: '日常', entries: [reviewRoute()] }],
+    scenarioRoutingActivePreset: 'daily',
+  }
+  scope.externalSet(globalScenario)
+  const baseConfig = () => ({ ...sessionDefaults(['delegate']), ...globalScenario, enabled: false,
+    delegateInheritContextEnabled: true, workerRoute: { provider: 'provider', model: 'worker' },
+    workerAgentPreset: '', childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5 })
+  let config = baseConfig()
+  let dispatch = false
+  let active = false
+  let revision = 1
+  const calls = []
+  const view = () => sessionState('A', active, config.allowedTools, revision, true, { ...config, enabled: dispatch })
+  const sessionRemote = { async call(method, id, payload, expected) {
+    calls.push([method, payload === undefined ? undefined : plain(payload)])
+    assert.equal(id, 'A')
+    if (method === 'get') return view()
+    if (method === 'clear') assert.equal(payload, revision, 'clear sends the current CAS revision')
+    else assert.equal(expected, revision, 'every session write uses the current CAS revision')
+    revision += 1
+    if (method === 'setDispatch') {
+      assert.equal(typeof payload, 'boolean')
+      dispatch = payload
+    } else if (method === 'setConfig') {
+      const { enabled: ignored, ...snapshot } = payload
+      assert.equal('enabled' in snapshot, false, 'the snapshot never carries dispatch')
+      active = true
+      config = { ...config, ...snapshot, enabled: false }
+      if (snapshot.allowedTools === null) config.allowedTools = ['delegate']
+    } else if (method === 'clear') {
+      active = false
+      config = baseConfig()
+    } else assert.fail('unexpected session method ' + method)
+    return view()
+  } }
+  const dictionaries = workspaceTranslations(test)
+  const panel = mountAllowed(scope, { sessionId: 'A', sessionRemote, t: (key) => dictionaries.zh[key] })
+  test.after(panel.view.unmount)
+  await settleSessionPanel()
+  const picker = panel.picker
+  const dispatchField = () => nodes(picker.tree).find((node) => node.props?.field === 'enabled').props
+  assert.equal(dispatchField().checked, false, 'dispatch defaults off')
+  assert.equal(dispatchField().disabled, false)
+  assert.equal(panel.session().props.checked, false)
+  assert.match(dispatchField().hint, /只.*当前会话|当前会话.*手动打开/)
+
+  // First click only opts this conversation in. It does not activate the whole
+  // session-only settings scope or touch any global config.
+  await dispatchField().onChange(true)
+  assert.equal(dispatchField().checked, true)
+  assert.equal(panel.session().props.checked, false)
+  assert.deepEqual(calls.at(-1), ['setDispatch', true])
+  assert.equal(scope.calls.length, 0)
+  assert.equal(dispatch, true)
+
+  // Global settings can still change live for shared fields while dispatch stays on.
+  scope.externalSet({ delegateInheritContextEnabled: false })
+  await settleSessionPanel()
+  assert.equal(dispatchField().checked, true)
+  assert.equal(panel.session().props.checked, false)
+
+  // Enabling the existing session-only scope copies global settings without
+  // changing the conversation's dispatch choice.
+  await changeBox(panel.session(), true)
+  assert.equal(panel.session().props.checked, true)
+  assert.equal(dispatchField().checked, true)
+  assert.equal(active, true)
+  assert.equal(dispatch, true)
+  assert.equal(calls.at(-1)[0], 'setConfig')
+  assert.equal(Object.hasOwn(calls.at(-1)[1], 'enabled'), true)
+
+  // Turning dispatch off is its own local write and keeps the snapshot settings.
+  await dispatchField().onChange(false)
+  assert.equal(dispatchField().checked, false)
+  assert.equal(panel.session().props.checked, true)
+  assert.deepEqual(calls.at(-1), ['setDispatch', false])
+  assert.equal(active, true)
+  assert.equal(config.allowedTools.length, 1)
+
+  // Clearing the snapshot scope restores global shared settings but leaves the
+  // session's explicit dispatch state alone (still off here).
+  await changeBox(panel.session(), false)
+  const confirm = nodes(picker.tree).find((node) => node.type === T.SessionClearConfirmDialog)
+  await nodes(mount(confirm.type, confirm.props).tree).find((node) => node.props?.['data-action'] === 'confirm-clear-session').props.onClick()
+  assert.equal(panel.session().props.checked, false)
+  assert.equal(dispatchField().checked, false)
+  assert.equal(active, false)
+  assert.equal(dispatch, false)
+  assert.equal(calls.at(-1)[0], 'clear')
+  assert.equal(scope.calls.length, 0, 'no dispatch or scenario write reached the global scopes')
+})
+
+function reviewRoute() {
+  return { scenario: '代码审查', provider: 'provider', model: 'worker' }
+}
+
+test('a rejected session dispatch toggle keeps the confirmed value and reports beside its switch', async (test) => {
+  const scope = fakeScope({ initial: { allowedTools: ['delegate'] } })
+  let refuse = true
+  let dispatch = false
+  let revision = 1
+  const remote = { async call(method, id, payload) {
+    assert.equal(id, 'A')
+    if (method === 'get') return sessionState(id, false, ['delegate'], revision, true, { enabled: dispatch })
+    assert.equal(method, 'setDispatch')
+    if (refuse) throw { code: 'STORAGE_WRITE_FAILED', message: 'dispatch disk refused' }
+    revision += 1
+    dispatch = payload
+    return sessionState(id, false, ['delegate'], revision, true, { enabled: dispatch })
+  } }
+  const dictionaries = workspaceTranslations(test)
+  const panel = mountAllowed(scope, { sessionId: 'A', sessionRemote: remote, t: (key) => dictionaries.zh[key] })
+  test.after(panel.view.unmount)
+  await settleSessionPanel()
+  const picker = panel.picker
+  const dispatchField = () => nodes(picker.tree).find((node) => node.props?.field === 'enabled').props
+  const dispatchAlert = () => nodes(picker.tree).find((node) => node.props?.['data-error'] === 'dispatch')
+  assert.equal(dispatchField().checked, false)
+  assert.equal(await dispatchField().onChange(true), 'dispatch disk refused')
+  assert.equal(dispatchField().checked, false, 'failed write leaves the confirmed switch value')
+  assert.equal(dispatchField().disabled, false)
+  assert.equal(dispatchAlert().props.role, 'alert')
+  assert.equal(dispatchAlert().kids[0], 'dispatch disk refused')
+  assert.equal(dispatchAlert().props.style.overflowWrap, 'anywhere')
+  assert.equal(nodes(panel.view.tree).some((node) => node.props?.role === 'alert'), false,
+    'the tool whitelist column has no unrelated session error')
+  assert.equal(scope.calls.length, 0)
+
+  refuse = false
+  assert.equal(await dispatchField().onChange(true), null)
+  assert.equal(dispatchField().checked, true)
+  assert.equal(dispatchAlert(), undefined, 'a successful retry clears the local error')
+  assert.equal(nodes(panel.view.tree).some((node) => node.props?.role === 'alert'), false)
+  assert.equal(scope.calls.length, 0)
 })
 
 test('More settings grows with its content and scrolls within the frame safe area', () => {
@@ -4772,12 +5173,12 @@ test('the plugin page lays out six cards with the four advanced switches inline 
   assert.equal(root.props['data-scope'], 'global')
   assert.equal(root.props.className, 'dsh-orch-page')
   assert.deepEqual(page.all().filter((node) => node.type === T.PluginPageCard).map((node) => node.props.section),
-    ['master', 'worker', 'scenario', 'supervise', 'advanced', 'allowed-tools'])
+    ['dispatch-local', 'worker', 'scenario', 'supervise', 'advanced', 'allowed-tools'])
 
   const deep = expandedNodes(page.view.tree)
   assert.deepEqual(deep.filter((node) => node.props?.['data-setting'] !== undefined)
     .map((node) => node.props['data-setting']), [
-    'enabled', 'scenarioRoutingEnabled',
+    'scenarioRoutingEnabled',
     'mainAgentCollaborationEnabled',
     'worktreeIsolationEnabled', 'delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
   ])
@@ -4850,15 +5251,15 @@ test('the plugin page degrades visibly when the catalog or the preset roster fai
   page.unmount()
 })
 
-test('the fifteen global fields write through the global scopes only', async () => {
+test('the plugin page edits shared global fields only and never writes a global dispatch switch', async () => {
   const worker = fakeScope()
   const orch = fakeScope()
   const page = mountPluginPage({ worker, orch })
   await flushPage()
 
-  // 1. master switch
-  await page.switchFor('enabled').props.onChange(true)
-  assert.equal(orch.getSnapshot().value.enabled, true)
+  // Dispatch is session-local: the page explains it and offers no global master switch.
+  assert.equal(page.switchFor('enabled'), undefined)
+  assert.ok(page.all().some((node) => node.props?.['data-note'] === 'dispatch-local'))
 
   // 2-4. worker provider, model and reasoning effort
   await page.row().props.onChange({ provider: 'provider', model: 'rpc', effort: 'high' })
@@ -4925,7 +5326,8 @@ test('the plugin page reads the same global state the conversation panel reads',
   await flushPage()
   const route = plain(page.row().props.route)
   assert.deepEqual(route, { provider: 'provider', model: 'rpc', effort: 'high' })
-  assert.equal(page.switchFor('enabled').props.checked, true)
+  assert.equal(page.switchFor('enabled'), undefined)
+  assert.equal(orch.getSnapshot().value.enabled, true, 'a legacy global value is not rendered as a control')
   assert.equal(page.switchFor('readOnlyEnabled').props.checked, true)
   assert.equal(page.switchFor('worktreeIsolationEnabled').props.checked, false)
   assert.equal(page.switchFor('delegateInheritContextEnabled').props.checked, false)
@@ -4934,6 +5336,9 @@ test('the plugin page reads the same global state the conversation panel reads',
   picker.open()
   const pickerRow = nodes(picker.view.tree).find((node) => node.type === T.RouteRow)
   assert.deepEqual(plain(pickerRow.props.route), route)
+  const pickerDispatch = nodes(picker.view.tree).find((node) => node.props?.field === 'enabled')
+  assert.equal(pickerDispatch.props.checked, false)
+  assert.equal(pickerDispatch.props.disabled, true, 'without a session there is no dispatch target')
   // The panel keeps the advanced switches behind its dialog; the page shows them inline.
   const panelFields = nodes(picker.view.tree).map((node) => node.props?.field)
   for (const [field] of T.moreFields) assert.equal(panelFields.includes(field), false, field)

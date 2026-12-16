@@ -7,6 +7,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { createCatalogPublisher, isVolatileRef } from '../lib/catalog.js'
 import { allowGuard } from '../lib/gate.js'
+import { setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 
 /**
  * `lib/index.js` is the DSH plugin entry, and it imports three packages the host
@@ -212,6 +213,9 @@ function fakeCtx({
     superviseNotifyOnNoProgress: { get: () => false },
     toolCatalog: catalogRef,
   }
+  // Legacy fixture compatibility: tests that predate per-session opt-in model
+  // their fake global switch through the explicit test-only resolver seam.
+  setSessionDispatchResolverForTests(ctx, () => state.enabled === true)
   return {
     ctx,
     config,
@@ -1060,6 +1064,9 @@ function beforeMessage(harness, exec, target) {
 }
 
 test('dispatch control uses confirmed launches and running messages but independent mode blocks idle resume', async () => {
+  assert.equal(mod.Config.fields.enabled.defaultValue, false, 'dispatch mode defaults off')
+  assert.deepEqual(mod.Config.fields.scenarioRoutingPresets.defaultValue, [], 'presets default to an empty library')
+  assert.equal(mod.Config.fields.scenarioRoutingActivePreset.defaultValue, '')
   assert.equal(mod.Config.fields.mainAgentCollaborationEnabled.defaultValue, false)
   assert.equal(mod.Config.fields.childReusePolicy.defaultValue, 'adaptive')
   assert.equal(mod.Config.fields.childIdleTimeoutMinutes.defaultValue, 5)

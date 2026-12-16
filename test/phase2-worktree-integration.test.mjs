@@ -5,6 +5,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 
 // The host APIs are simulated; tool assembly, lifecycle hooks, leases and Git I/O are real.
 const stubs = {
@@ -132,7 +133,9 @@ function createHost(cwd, { config = {}, runStage } = {}) {
       },
     },
   }
-  apply(ctx, config)
+  apply(ctx, { enabled: true, ...config })
+  // Legacy fixture compatibility for tests written before per-session opt-in.
+  setSessionDispatchResolverForTests(ctx, () => config.enabled !== false)
   const execute = (name, args) => tools.get(name).execute(args, exec)
   return {
     cwd, starts, notices, prompts, start, end,

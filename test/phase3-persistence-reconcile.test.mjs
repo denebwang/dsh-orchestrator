@@ -5,6 +5,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 
 const hostModules = {
   '@deepseek-ai/schemastery': `
@@ -205,7 +206,9 @@ function host(t, cwd, { storageDomain, queryMode = 'available', config = {} } = 
       sessions: { get: (id) => agents.get(id)?.session, flush: async () => true },
       sessionProjections: { stateOf: () => ({ 'next-turn': [], 'next-step': [] }) },
     }
-    apply(ctx, { superviseIntervalSeconds: 10, ...config })
+    apply(ctx, { enabled: true, superviseIntervalSeconds: 10, ...config })
+    // Legacy fixture compatibility for tests written before per-session opt-in.
+    setSessionDispatchResolverForTests(ctx, () => config.enabled !== false)
     assert.equal(disposers.length, 1, 'Cordis 生命周期只注册一个 disposer')
     const dispose = disposers[0]
     t.after(dispose)

@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 import {
   MAX_SCENARIO_ROUTING_ENTRIES,
   WORKSPACE_MODEL_FILE,
@@ -430,6 +431,9 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   }
   t.after(async () => { for (const dispose of cleanup.reverse()) await dispose() })
   apply(ctx, options)
+  // Legacy fixture compatibility for the global opt-in asserted before the
+  // explicit session-level dispatch checks near the end of this test.
+  setSessionDispatchResolverForTests(ctx, () => enabled === true)
   assert.equal(contexts.has('orchestrator:workspace-model-routing'), false)
   const routing = contexts.get('orchestrator:scenario-model-routing')
   const base = contexts.get('orchestrator:root-dispatch-rule')
@@ -480,7 +484,31 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
     assert.equal(routing.text({ agent: root }), '')
   }
   options.scenarioRoutingEntries = [entry]
+  // Named presets replace the whole table with the active preset's mappings;
+  // a missing/damaged preset id falls back to the legacy flat table.
+  options.scenarioRoutingPresets = [
+    { id: 'primary', name: '主线路', entries: [{ ...entry, model: 'quota-primary' }] },
+    { id: 'backup', name: '额度耗尽备用', entries: [{ ...entry, model: 'quota-backup' }] },
+  ]
+  options.scenarioRoutingActivePreset = 'backup'
+  assert.match(routing.text({ agent: root }), /quota-backup/)
+  assert.doesNotMatch(routing.text({ agent: root }), /quota-primary/)
+  options.scenarioRoutingActivePreset = 'primary'
+  assert.match(routing.text({ agent: root }), /quota-primary/)
+  assert.doesNotMatch(routing.text({ agent: root }), /quota-backup/)
+  options.scenarioRoutingActivePreset = 'missing'
+  assert.match(routing.text({ agent: root }), /`model-a`/)
+  options.scenarioRoutingPresets = [null, { id: 'bad', name: 'broken', entries: [{ scenario: 'x' }] },
+    { id: 'backup', name: '额度耗尽备用', entries: [{ ...entry, model: 'quota-backup' }] }]
+  options.scenarioRoutingActivePreset = 'backup'
+  assert.match(routing.text({ agent: root }), /quota-backup/)
+  options.scenarioRoutingPresets = 'damaged'
+  assert.match(routing.text({ agent: root }), /`model-a`/)
   enabled = false
+  assert.match(routing.text({ agent: root }), /`model-a`/,
+    'the legacy global switch no longer turns off a session that froze its own dispatch choice')
+  const localOff = await remote.setDispatch(root.id, false, cleared.revision)
+  assert.equal(localOff.config.enabled, false)
   assert.equal(routing.text({ agent: root }), '')
 })
 
