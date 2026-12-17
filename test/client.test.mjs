@@ -1463,10 +1463,11 @@ test('a rejected write is reported without dropping the stored state', async () 
 
 const settleSessionPanel = () => new Promise((resolve) => setImmediate(resolve))
 const sessionDefaults = (allowedTools = []) => ({
-  enabled: true, worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false, delegateInheritContextEnabled: false,
+  enabled: false, worktreeIsolationEnabled: true, deleteWorktreeAfterMerge: false, delegateInheritContextEnabled: false,
   readOnlyEnabled: false, peerReadOnlyConsultEnabled: false,
   mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive', childIdleTimeoutMinutes: 5,
   workerRoute: null, workerAgentPreset: '', scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
+  scenarioRoutingPresets: [], scenarioRoutingActivePreset: '',
   autoRetryEnabled: true, autoRetryMaxAttempts: 2,
   workerFallbackEnabled: false, workerFallbackMode: 'manual', workerFallbackRoutes: [],
   superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
@@ -1523,7 +1524,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
         const expected = createSessionToolsDescriptors()
         assert.deepEqual(plain(contribution.descriptors), plain(expected))
         assert.deepEqual(plain(contribution.descriptors.map(({ method }) => method)), [
-          'get', 'set', 'setConfig', 'clear', 'getWorkspaceRouting', 'setWorkspaceRouting',
+          'get', 'set', 'setConfig', 'setDispatch', 'clear', 'getWorkspaceRouting', 'setWorkspaceRouting',
           'getToolCatalog', 'getSessionGovernance',
         ])
         for (const [i, descriptor] of expected.entries()) {
@@ -1532,7 +1533,7 @@ test('the slot mounts the strict session Remote before any call and releases it 
           for (const [j, param] of descriptor.parameters.entries()) {
             const parse = client.parameters[j].codec.create().parse
             const sample = {
-              sessionId: 'S1', allowedTools: ['a', 'a', 'b'], expectedRevision: 1,
+              sessionId: 'S1', allowedTools: ['a', 'a', 'b'], expectedRevision: 1, enabled: true,
               config: workspace ? { enabled: true, entries: [workspaceEntry] }
                 : { allowedTools: ['a', 'b'], readOnlyEnabled: true },
             }[param.name]
@@ -1738,7 +1739,9 @@ test('global scenario snapshots normalize valid entries, skip malformed rows and
   const snapshot = plain(T.createGlobalSnapshot({ allowedTools: ['delegate'], scenarioRoutingEnabled: true,
     scenarioRoutingEntries: [dirty] }, { workerProvider: 'provider', workerModel: 'worker' }))
   assert.deepEqual(Object.keys(snapshot).sort(), Object.keys(sessionDefaults()).sort())
-  assert.deepEqual(snapshot.scenarioRoutingEntries, normalized.slice(0, 1))
+  assert.deepEqual(snapshot.scenarioRoutingEntries,
+    normalized.slice(0, 1).map((entry) => ({ ...entry, enabled: true })),
+    'the scope summary materializes omitted switches once in the effective snapshot')
   assert.deepEqual(snapshot.workerRoute, { provider: 'provider', model: 'worker' })
   assert.equal(snapshot.scenarioRoutingEnabled, true)
 })
@@ -1859,7 +1862,9 @@ test('global scenario snapshots keep optional entry switches and fallback chains
   assert.equal(entries[0].enabled, false)
   assert.equal(entries[0].fallbackRoutes[0].model, ' b ')
   assert.equal(entries[0].fallbackRoutes.length, 2)
-  assert.deepEqual(plain(snapshotB.scenarioRoutingEntries), expected)
+  const materialized = expected.map((entry) => ({ ...entry,
+    enabled: typeof entry.enabled === 'boolean' ? entry.enabled : false }))
+  assert.deepEqual(plain(snapshotB.scenarioRoutingEntries), materialized)
 })
 
 
@@ -2074,7 +2079,8 @@ test('the desktop slot waits for the guarded Cordis injection and writes only to
   await nodes(panel.picker.tree).find((node) => node.type === T.SessionClearConfirmDialog).props.onConfirm()
   assert.equal(panel.alert(), undefined)
   assert.equal(panel.session().props.checked, false)
-  assert.deepEqual(calls, [['get', 'S1'], ['setConfig', 'S1', sessionDefaults(['delegate']), 4], ['clear', 'S1', 5], ['clear', 'S1', 5]])
+  const { enabled: _legacyDispatch, ...scopeSnapshot } = sessionDefaults(['delegate'])
+  assert.deepEqual(calls, [['get', 'S1'], ['setConfig', 'S1', scopeSnapshot, 4], ['clear', 'S1', 5], ['clear', 'S1', 5]])
   assert.deepEqual(host.scope.calls, [])
 
   host.loseScope()
@@ -2255,7 +2261,7 @@ test('session snapshots cover all fields and clear requires explicit confirmatio
   const initialEntry = { scenario: 'Global routing', provider: 'global', model: 'worker' }
   const defaults = {
     ...sessionDefaults(['delegate']), workerRoute: { provider: 'global', model: 'worker' },
-    scenarioRoutingEnabled: true, scenarioRoutingEntries: [initialEntry], superviseIntervalSeconds: 1200,
+    scenarioRoutingEnabled: true, scenarioRoutingEntries: [{ ...initialEntry, enabled: true }], superviseIntervalSeconds: 1200,
     delegateInheritContextEnabled: true,
   }
   const scopes = {
@@ -2272,7 +2278,13 @@ test('session snapshots cover all fields and clear requires explicit confirmatio
     if (method === 'get') return state
     assert.equal(args.at(-1), state.revision)
     if (method === 'clear') {
-      state = sessionState('A', false, [], state.revision + 1)
+      // Clearing the scope discards snapshot settings but keeps dispatch local.
+      state = sessionState('A', false, [], state.revision + 1, true, { enabled: state.config.enabled })
+      return state
+    }
+    if (method === 'setDispatch') {
+      state = sessionState('A', true, state.config.allowedTools, state.revision + 1, true,
+        { ...state.config, enabled: args[1] })
       return state
     }
     assert.equal(method, 'setConfig')
@@ -2291,13 +2303,16 @@ test('session snapshots cover all fields and clear requires explicit confirmatio
   await changeBox(panel.session(), true)
   assert.equal(panel.session().props.checked, true)
   assert.deepEqual(state.config, defaults)
-  assert.deepEqual(calls[1], ['setConfig', 'A', defaults, 4])
+  const { enabled: _dispatchNotInSnapshot, ...defaultsSnapshot } = defaults
+  assert.deepEqual(calls[1], ['setConfig', 'A', defaultsSnapshot, 4])
   assert.equal('mainRoute' in calls[1][2], false)
 
   const field = (name) => nodes(picker.view.tree).find((node) => node.props?.field === name)
   const worker = () => nodes(picker.view.tree).find((node) => node.type === T.RouteRow)
   const routing = () => nodes(picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
-  await field('enabled').props.onChange(false)
+  await field('enabled').props.onChange(true)
+  assert.equal(state.config.enabled, true, 'dispatch is a separate explicit local write')
+  assert.equal(calls.at(-1)[0], 'setDispatch')
   await worker().props.onChange({ provider: 'session', model: 'worker', effort: 'high' })
   await routing().update(routing().rows[0].id, { scenario: 'Session routing', custom: true })
   assert.deepEqual(scopes.orch.calls, [])
@@ -2401,6 +2416,7 @@ test('session snapshots cover all fields and clear requires explicit confirmatio
   assert.deepEqual(scopes.orch.calls, [])
   assert.deepEqual(scopes.worker.calls, [])
   assert.equal(calls.some(([method]) => method.endsWith('WorkspaceRouting')), false)
+  assert.equal(state.config.enabled, true, 'clearing the settings snapshot preserves dispatch')
 })
 
 test('legacy session history displays off and session patches and reopen refresh stay isolated', async (test) => {
@@ -2475,6 +2491,7 @@ test('the Dispatch switch displays the last confirmed session value while writes
   const panel = mountAllowed(global, { sessionId: 'blank-A', sessionRemote: {
     async call(method, id, patch, revision) {
       if (method === 'get') return sessionState(id, false, [], 1)
+      assert.equal(method, 'setDispatch')
       calls.push({ method, id, patch: plain(patch), revision })
       return calls.length === 1 ? snapshot.promise : field.promise
     },
@@ -2482,17 +2499,23 @@ test('the Dispatch switch displays the last confirmed session value while writes
   t.after(panel.view.unmount)
   const dispatch = () => nodes(panel.picker.tree).find((node) => node.props?.field === 'enabled').props
   await settleSessionPanel()
-  const enabling = changeBox(panel.session(), true)
-  assert.equal(panel.session().props.checked, false)
+  assert.equal(dispatch().checked, false, 'dispatch defaults off')
+  assert.equal(dispatch().disabled, false)
+  const enabling = dispatch().onChange(true)
+  assert.equal(dispatch().checked, false)
   assert.equal(dispatch().disabled, true)
-  snapshot.resolve(sessionState('blank-A', true, [], 2, true, calls[0].patch))
+  assert.equal(panel.session().props.checked, false, 'opting in dispatch does not activate the settings snapshot')
+  snapshot.resolve(sessionState('blank-A', false, [], 2, true, { enabled: true }))
   await enabling
-  assert.equal(panel.session().props.checked, true)
+  assert.equal(dispatch().checked, true)
+  assert.equal(dispatch().disabled, false)
+  assert.equal(panel.session().props.checked, false)
   const disabling = dispatch().onChange(false)
   assert.equal(dispatch().checked, true)
   assert.equal(dispatch().disabled, true)
-  assert.deepEqual(calls[1], { method: 'setConfig', id: 'blank-A', patch: { enabled: false }, revision: 2 })
-  field.resolve(sessionState('blank-A', true, [], 3, true, { ...calls[0].patch, enabled: false }))
+  assert.deepEqual(calls[0], { method: 'setDispatch', id: 'blank-A', patch: true, revision: 1 })
+  assert.deepEqual(calls[1], { method: 'setDispatch', id: 'blank-A', patch: false, revision: 2 })
+  field.resolve(sessionState('blank-A', false, [], 3, true, { enabled: false }))
   await disabling
   assert.equal(dispatch().checked, false)
   assert.equal(dispatch().disabled, false)
@@ -2747,12 +2770,15 @@ test('more settings has a centered body portal and dismisses independently by Es
 function fakeScenarioRemote(initial = {}) {
   const scope = fakeScope({ initial: {
     scenarioRoutingEnabled: initial.enabled === true, scenarioRoutingEntries: initial.entries ?? [],
+    scenarioRoutingPresets: initial.presets ?? [], scenarioRoutingActivePreset: initial.activePreset ?? '',
   } })
   return {
     scope,
     get calls() {
       return scope.calls.map(({ ops }) => ['mutate', 'orch', Object.fromEntries(ops.map(({ path, value }) => [
-        path[0] === 'scenarioRoutingEnabled' ? 'enabled' : 'entries', plain(value),
+        path[0] === 'scenarioRoutingEnabled' ? 'enabled'
+          : path[0] === 'scenarioRoutingEntries' ? 'entries'
+            : path[0] === 'scenarioRoutingPresets' ? 'presets' : 'activePreset', plain(value),
       ]))])
     },
     async call(method, id) {
@@ -5029,15 +5055,17 @@ test('the plugin page lays out six cards with the four advanced switches inline 
   assert.equal(root.props['data-scope'], 'global')
   assert.equal(root.props.className, 'dsh-orch-page')
   assert.deepEqual(page.all().filter((node) => node.type === T.PluginPageCard).map((node) => node.props.section),
-    ['master', 'worker', 'scenario', 'supervise', 'advanced', 'allowed-tools'])
+    ['dispatch-local', 'worker', 'scenario', 'supervise', 'advanced', 'allowed-tools'])
 
   const deep = expandedNodes(page.view.tree)
   assert.deepEqual(deep.filter((node) => node.props?.['data-setting'] !== undefined)
     .map((node) => node.props['data-setting']), [
-    'enabled',
     'mainAgentCollaborationEnabled',
     'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge', 'delegateInheritContextEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
   ])
+  assert.equal(deep.some((node) => node.props?.field === 'enabled'), false, 'dispatch has no global switch')
+  assert.ok(deep.some((node) => node.props?.['data-note'] === 'dispatch-local' &&
+    node.kids?.[0] === 'pluginPage.dispatchLocalHint'))
   // The four backend-owned fields never get a control of their own anywhere on this surface.
   for (const hidden of HIDDEN_GLOBAL_FIELDS) {
     assert.equal(deep.some((node) => node.props?.['data-setting'] === hidden), false, hidden)
@@ -5107,17 +5135,16 @@ test('the plugin page degrades visibly when the catalog or the preset roster fai
   page.unmount()
 })
 
-test('the fifteen global fields write through the global scopes only', async () => {
+test('the fourteen global fields write through the global scopes only', async () => {
   const worker = fakeScope()
   const orch = fakeScope()
   const page = mountPluginPage({ worker, orch })
   await flushPage()
 
-  // 1. master switch
-  await page.switchFor('enabled').props.onChange(true)
-  assert.equal(orch.getSnapshot().value.enabled, true)
+  // Dispatch is deliberately absent from the global page.
+  assert.equal(page.switchFor('enabled'), undefined)
 
-  // 2-4. worker provider, model and reasoning effort
+  // Worker provider, model and reasoning effort
   await page.row().props.onChange({ provider: 'provider', model: 'rpc', effort: 'high' })
   assert.deepEqual(plain(T.routeOf(T.WORKER.fields, worker.getSnapshot().value)),
     { provider: 'provider', model: 'rpc', effort: 'high' })
@@ -5183,7 +5210,7 @@ test('the plugin page reads the same global state the conversation panel reads',
   await flushPage()
   const route = plain(page.row().props.route)
   assert.deepEqual(route, { provider: 'provider', model: 'rpc', effort: 'high' })
-  assert.equal(page.switchFor('enabled').props.checked, true)
+  assert.equal(page.switchFor('enabled'), undefined, 'legacy global enabled is ignored and not rendered')
   assert.equal(page.switchFor('readOnlyEnabled').props.checked, true)
   assert.equal(page.switchFor('worktreeIsolationEnabled').props.checked, false)
   assert.equal(page.switchFor('delegateInheritContextEnabled').props.checked, false)
@@ -6607,4 +6634,323 @@ test('the global default route follows the parent model only when neither side h
   worker.externalSet({ workerProvider: 'legacy', workerModel: 'old', workerReasoningEffort: 'high' })
   official.externalSet({ defaultModel: undefined })
   assert.deepEqual(plain(row().route), { provider: 'legacy', model: 'old', effort: 'high' })
+})
+
+// ---- Fork additions: named routing presets and session-local dispatch ----------------------------
+
+test('named routing profiles own complete v2 tables: per-row switches, fallback chains and atomic switches', async (test) => {
+  const daily = {
+    id: 'daily', name: '日常在线', entries: [
+      { scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true,
+        fallbackRoutes: [{ provider: 'provider', model: 'alternate', reasoningEffort: 'low' }] },
+      { scenario: '文档撰写', provider: 'provider', model: 'disabled-row', enabled: false, fallbackRoutes: [] },
+    ],
+  }
+  const backup = {
+    id: 'backup', name: '额度备用', entries: [
+      { scenario: '代码审查', provider: 'provider', model: 'alternate', enabled: true, fallbackRoutes: [] },
+      { scenario: '文档撰写', provider: 'provider', model: 'backup-disabled', enabled: false,
+        fallbackRoutes: [{ provider: 'provider', model: 'worker' }] },
+    ],
+  }
+  const writes = []
+  const draft = mount(ScenarioDraft, scenarioDraftProps({
+    enabled: true, entries: plain(daily.entries), routingPresets: [daily, backup], routingActivePreset: 'daily',
+    onSave: async (nextEnabled, entries, library) => {
+      writes.push(plain({ enabled: nextEnabled, entries, ...(library ? { library } : {}) }))
+      return null
+    },
+  }))
+  test.after(draft.unmount)
+  const echo = () => {
+    const latest = writes.at(-1)
+    draft.update({
+      enabled: latest.enabled, entries: latest.entries,
+      routingPresets: latest.library?.presets ?? draft.props.routingPresets,
+      routingActivePreset: latest.library?.activePreset ?? draft.props.routingActivePreset,
+    })
+  }
+  assert.equal(draft.tree.profiles.length, 2)
+  assert.equal(draft.tree.activeProfileId, 'daily')
+  assert.equal(draft.tree.rows[1].enabled, false)
+  assert.equal(draft.tree.rows[0].fallbackRoutes[0].model, 'alternate')
+
+  // Toggle one row off and turn its fallback into explicit "none". The active profile
+  // changes, while the inactive backup and shared dispatch-only state are untouched.
+  const activeRow = draft.tree.rows[1].id
+  await draft.tree.update(activeRow, { enabled: true })
+  await draft.tree.update(activeRow, { fallbackRoutes: [] })
+  assert.equal(writes.length, 2)
+  assert.equal(writes.at(-1).enabled, true)
+  assert.equal(writes.at(-1).entries[1].enabled, true)
+  assert.deepEqual(writes.at(-1).entries[1].fallbackRoutes, [])
+  assert.deepEqual(writes.at(-1).library.presets[0].entries, writes.at(-1).entries)
+  assert.deepEqual(writes.at(-1).library.presets[1], backup)
+  echo()
+
+  // One quick switch writes the destination table, active id and whole library together.
+  const writesBeforeSwitch = writes.length
+  const switching = draft.tree.switchProfile('backup')
+  assert.equal(draft.tree.activeProfileId, 'backup', 'switch is visible immediately')
+  assert.deepEqual(plain(draft.tree.rows.map(({ route, enabled, fallbackRoutes }) =>
+    [route.model, enabled, plain(fallbackRoutes ?? null)])), [
+    ['alternate', true, []], ['backup-disabled', false, [{ provider: 'provider', model: 'worker' }]],
+  ])
+  await switching
+  assert.equal(writes.length, writesBeforeSwitch + 1, 'switch is one atomic save')
+  const switched = writes.at(-1)
+  assert.equal(switched.enabled, true)
+  assert.equal(switched.library.activePreset, 'backup')
+  assert.deepEqual(switched.entries, plain(backup.entries), 'explicit empty and missing fallback remain distinct')
+  assert.equal(switched.library.presets[0].entries[1].enabled, true, 'daily edit survives switching away')
+  assert.deepEqual(switched.library.presets[0].entries[1].fallbackRoutes, [])
+  echo()
+
+  // Rename and delete are structural, atomic and affect only the active scope's library.
+  const beforeRename = writes.length
+  await draft.tree.renameProfile('backup', '额度耗尽备用')
+  assert.equal(writes.length, beforeRename + 1)
+  assert.equal(writes.at(-1).library.presets[1].name, '额度耗尽备用')
+  assert.deepEqual(writes.at(-1).library.presets[1].entries, plain(backup.entries))
+  echo()
+  const beforeDelete = writes.length
+  await draft.tree.deleteProfile('backup')
+  assert.equal(draft.tree.activeProfileId, 'daily')
+  assert.equal(draft.tree.rows[1].enabled, true, 'deleting the active profile loads its neighbor intact')
+  assert.equal(writes.length, beforeDelete + 1)
+  assert.deepEqual(writes.at(-1).library.presets.map(({ id }) => id), ['daily'])
+  assert.equal(draft.tree.canDeleteProfile, false)
+})
+
+test('failed preset create, switch, rename and delete roll back to the last confirmed state', async (test) => {
+  const daily = { id: 'daily', name: '日常在线', entries: [
+    { scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true, fallbackRoutes: [{ provider: 'provider', model: 'alternate' }] },
+  ] }
+  const backup = { id: 'backup', name: '额度备用', entries: [
+    { scenario: '代码审查', provider: 'provider', model: 'alternate', enabled: false, fallbackRoutes: [] },
+  ] }
+  const failing = scenarioDraftProps({
+    enabled: true, routingPresets: [daily, backup], routingActivePreset: 'daily', entries: plain(daily.entries),
+    onSave: async () => 'disk refused',
+  })
+  const snapshot = (draft) => plain({
+    active: draft.tree.activeProfileId,
+    profiles: draft.tree.profiles,
+    rows: draft.tree.rows.map(({ scenario, enabled, route, fallbackRoutes }) =>
+      [scenario, enabled, route.model, fallbackRoutes ?? null]),
+  })
+  for (const [label, run] of [
+    ['create', async (draft) => { await draft.tree.createProfile('第三套') }],
+    ['switch', async (draft) => { await draft.tree.switchProfile('backup') }],
+    ['delete', async (draft) => { await draft.tree.deleteProfile('daily') }],
+    ['rename', async (draft) => { await draft.tree.renameProfile('daily', '新名称') }],
+  ]) {
+    const draft = mount(ScenarioDraft, failing)
+    const before = snapshot(draft)
+    await run(draft)
+    assert.deepEqual(snapshot(draft), before, `${label} rollback`)
+    assert.equal(draft.tree.activeProfileId, 'daily', label)
+    assert.equal(draft.tree.rows[0].enabled, true, label)
+    assert.equal(draft.tree.rows[0].fallbackRoutes[0].model, 'alternate', label)
+    assert.equal(draft.tree.problem, 'disk refused', label)
+    assert.equal(draft.tree.saving, false, label)
+    assert.equal(draft.tree.canCreateProfile, true, label)
+    assert.equal(draft.tree.canDeleteProfile, true, label)
+    draft.unmount()
+  }
+  // First-time persistence from a legacy flat table also rolls back completely.
+  const legacy = mount(ScenarioDraft, scenarioDraftProps({
+    enabled: true, entries: [{ scenario: '代码审查', provider: 'provider', model: 'worker' }],
+    onSave: async () => 'disk refused',
+  }))
+  test.after(legacy.unmount)
+  await legacy.tree.createProfile('备用')
+  assert.equal(legacy.tree.profiles.length, 1)
+  assert.equal(legacy.tree.activeProfileId, '__default__')
+  assert.equal(legacy.tree.rows[0].route.model, 'worker')
+  assert.equal(legacy.tree.rows[0].enabled, true, 'legacy omitted switch inherits the scope summary')
+  assert.equal(legacy.tree.problem, 'disk refused')
+  assert.equal(legacy.tree.canDeleteProfile, false)
+})
+
+test('global snapshots replace flat routing with the active named table and normalize nested fallbacks', () => {
+  const snapshot = plain(T.createGlobalSnapshot({
+    allowedTools: ['delegate'], enabled: true, scenarioRoutingEnabled: true,
+    scenarioRoutingEntries: [{ scenario: 'Flat stale', provider: 'flat', model: 'old', enabled: true }],
+    scenarioRoutingActivePreset: ' backup ',
+    scenarioRoutingPresets: [
+      null,
+      { id: 'daily', name: '日常', entries: [{ scenario: 'Daily', provider: 'p', model: 'd', enabled: true }] },
+      { id: 'backup', name: '备用', entries: [
+        { scenario: ' Review ', provider: ' p ', model: ' b ', enabled: false,
+          fallbackRoutes: [{ provider: ' f ', model: ' fb ', reasoningEffort: ' LOW ' }, { provider: 'q', model: 'r', reasoningEffort: 'OFF' }] },
+      ] },
+      { id: 'bad', name: ' ', entries: [] },
+    ],
+  }, { workerProvider: 'provider', workerModel: 'worker' }))
+  assert.equal(snapshot.enabled, true, 'raw fixture value is retained only as a legacy client field')
+  assert.equal(snapshot.scenarioRoutingEnabled, false, 'the effective summary is recomputed from the active table')
+  assert.equal(snapshot.scenarioRoutingActivePreset, 'backup')
+  assert.deepEqual(snapshot.scenarioRoutingPresets.map(({ id }) => id), ['daily', 'backup'])
+  assert.deepEqual(snapshot.scenarioRoutingEntries, [{
+    scenario: 'Review', provider: 'p', model: 'b', enabled: false,
+    fallbackRoutes: [{ provider: 'f', model: 'fb', reasoningEffort: 'LOW' }, { provider: 'q', model: 'r' }],
+  }])
+})
+
+test('the routing workbench offers an explicit preset toolbar without squeezing the scenario list', async (test) => {
+  const daily = { id: 'daily', name: '日常在线', entries: [
+    { scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true,
+      fallbackRoutes: [{ provider: 'provider', model: 'alternate', reasoningEffort: 'low' }] },
+  ] }
+  const backup = { id: 'backup', name: '额度备用', entries: [
+    { scenario: '代码审查', provider: 'provider', model: 'alternate', enabled: true, fallbackRoutes: [] },
+  ] }
+  const remote = fakeScenarioRemote({ enabled: true, entries: plain(daily.entries), presets: [daily, backup], activePreset: 'daily' })
+  const dictionaries = workspaceTranslations(test)
+  const panel = mountScenarioSettings(test, {
+    sessionId: undefined, sessionRemote: remote, t: (key) => dictionaries.zh[key],
+  })
+  await settleSessionPanel()
+  const section = () => nodes(panel.section.tree)
+  const quick = () => section().find((node) => node.props?.['data-field'] === 'scenario-profile-quick')
+  assert.equal(quick().props.value, 'daily')
+  assert.equal(quick().props.disabled, false)
+  const beforeSwitch = remote.scope.calls.length
+  await quick().props.onChange({ target: { value: 'backup' } })
+  assert.equal(remote.scope.calls.length, beforeSwitch + 1, 'quick switching is one atomic save')
+  assert.equal(remote.scope.calls.at(-1).ops.length, 4, 'summary, flat table, library and active id commit together')
+  const stored = () => remote.scope.getSnapshot().value
+  assert.equal(stored().scenarioRoutingActivePreset, 'backup')
+  assert.deepEqual(plain(stored().scenarioRoutingEntries), plain(backup.entries))
+  assert.equal(stored().scenarioRoutingEnabled, true)
+  assert.equal(stored().enabled, undefined, 'switching presets never toggles dispatch')
+  assert.equal(quick().props.value, 'backup')
+
+  const modal = panel.openModal()
+  const all = () => modal.all()
+  const toolbar = () => all().find((node) => node.props?.['data-section'] === 'scenario-routing-presets')
+  const byField = (field) => all().find((node) => node.props?.['data-field'] === field)
+  const byAction = (action) => all().find((node) => node.props?.['data-action'] === action)
+  assert.ok(toolbar(), 'the preset controls have their own horizontal toolbar')
+  assert.ok(toolbar().props.style.flex === 'none' && toolbar().props.style.flexWrap === 'wrap')
+  assert.equal(all().some((node) => node.props?.['data-list'] === 'scenario-routing-items' &&
+    nodes(node).some((child) => child.props?.['data-field'] === 'scenario-profile')), false,
+    'preset controls must not consume a column of the v2 scenario list')
+  assert.ok(all().some((node) => node.type === 'span' && node.kids?.[0] === '预设名称' && node.props?.style))
+  assert.equal(byField('scenario-profile').props.value, 'backup')
+  assert.equal(byField('scenario-profile-name').props.value, '额度备用')
+  assert.equal(byAction('rename-scenario-profile').props.disabled, true, 'unchanged name is not saved')
+
+  // Typing alone never writes. An explicit save (the button or Enter) renames in one operation.
+  byField('scenario-profile-name').props.onChange({ target: { value: '  应急备用  ' } })
+  assert.equal(byField('scenario-profile-name').props.onBlur, undefined, 'blur cannot auto-commit')
+  assert.equal(stored().scenarioRoutingPresets[1].name, '额度备用')
+  assert.equal(byAction('rename-scenario-profile').props.disabled, false)
+  const beforeRename = remote.scope.calls.length
+  await byAction('rename-scenario-profile').props.onClick()
+  assert.equal(remote.scope.calls.length, beforeRename + 1)
+  assert.equal(stored().scenarioRoutingPresets[1].name, '应急备用')
+  assert.equal(byField('scenario-profile-name').props.value, '应急备用')
+  assert.deepEqual(plain(stored().scenarioRoutingPresets[1].entries), plain(backup.entries))
+
+  // Duplicate names are validated inline and never written.
+  byField('scenario-profile-name').props.onChange({ target: { value: '日常在线' } })
+  const writesBeforeInvalid = remote.scope.calls.length
+  assert.equal(await byAction('rename-scenario-profile').props.onClick(), false)
+  assert.equal(remote.scope.calls.length, writesBeforeInvalid)
+  assert.equal(all().find((node) => node.props?.['data-validation'] === 'profile-name').props.role, 'alert')
+  assert.equal(byField('scenario-profile-name').props.value, '日常在线', 'invalid draft stays for correction')
+
+  // Creating opens an inline naming form, defaults a unique suggestion, and writes only on confirm.
+  const writesBeforeCreate = remote.scope.calls.length
+  byAction('create-scenario-profile').props.onClick()
+  assert.equal(remote.scope.calls.length, writesBeforeCreate, 'opening the form does not save a placeholder preset')
+  assert.equal(byField('new-scenario-profile-name').props.value, '新预设')
+  byField('new-scenario-profile-name').props.onChange({ target: { value: '第三套' } })
+  assert.equal(remote.scope.calls.length, writesBeforeCreate)
+  await byAction('confirm-create-scenario-profile').props.onClick()
+  assert.equal(remote.scope.calls.length, writesBeforeCreate + 1)
+  assert.equal(stored().scenarioRoutingActivePreset, 'preset-1')
+  assert.deepEqual(plain(stored().scenarioRoutingPresets.map(({ name }) => name)), ['日常在线', '应急备用', '第三套'])
+  assert.deepEqual(plain(stored().scenarioRoutingEntries), plain(backup.entries), 'copy inherits enabled flags and empty fallback')
+  assert.equal(byField('scenario-profile').props.value, 'preset-1')
+  assert.equal(byAction('cancel-create-scenario-profile'), undefined, 'leaving creation mode restores the normal toolbar')
+
+  // Delete takes two explicit clicks: the first only arms confirmation, the second deletes.
+  const writesBeforeDelete = remote.scope.calls.length
+  byAction('delete-scenario-profile').props.onClick()
+  assert.equal(remote.scope.calls.length, writesBeforeDelete)
+  assert.equal(byAction('delete-scenario-profile').kids[0], '确认删除预设')
+  await byAction('delete-scenario-profile').props.onClick()
+  assert.equal(remote.scope.calls.length, writesBeforeDelete + 1)
+  assert.deepEqual(plain(stored().scenarioRoutingPresets.map(({ name }) => name)), ['日常在线', '应急备用'])
+  assert.equal(stored().scenarioRoutingActivePreset, 'backup')
+  assert.equal(byField('scenario-profile-name').props.value, '应急备用')
+})
+
+test('a rejected preset save keeps confirmed preset active and reports the workbench as unsaved', async (test) => {
+  const review = { scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true }
+  const remote = fakeScenarioRemote({
+    enabled: true, entries: [review], presets: [{ id: 'daily', name: '日常在线', entries: [review] }], activePreset: 'daily',
+  })
+  const dictionaries = workspaceTranslations(test)
+  const panel = mountScenarioSettings(test, {
+    sessionId: undefined, sessionRemote: remote, t: (key) => dictionaries.zh[key],
+  })
+  await settleSessionPanel()
+  const routing = () => nodes(panel.picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
+  remote.scope.mutate = async () => { throw new Error('disk refused') }
+  const modal = panel.openModal()
+  const create = () => modal.all().find((node) => node.props?.['data-action'] === 'create-scenario-profile')
+  create().props.onClick()
+  await modal.all().find((node) => node.props?.['data-action'] === 'confirm-create-scenario-profile').props.onClick()
+  assert.equal(routing().profiles.length, 1)
+  assert.equal(routing().activeProfileId, 'daily')
+  assert.equal(routing().rows[0].route.model, 'worker')
+  assert.equal(routing().problem, 'disk refused')
+  const status = modal.all().find((node) => node.props?.['data-save-status'] !== undefined)
+  assert.equal(status.props['data-save-status'], 'error')
+  assert.equal(status.kids[0], '未保存')
+})
+
+test('a rejected session dispatch toggle keeps the confirmed value and reports beside its switch', async (test) => {
+  const scope = fakeScope({ initial: { allowedTools: ['delegate'] } })
+  let refuse = true
+  let dispatch = false
+  let revision = 1
+  const remote = { async call(method, id, payload) {
+    assert.equal(id, 'A')
+    if (method === 'get') return sessionState(id, false, ['delegate'], revision, true, { enabled: dispatch })
+    assert.equal(method, 'setDispatch')
+    if (refuse) throw { code: 'STORAGE_WRITE_FAILED', message: 'dispatch disk refused' }
+    revision += 1
+    dispatch = payload
+    return sessionState(id, false, ['delegate'], revision, true, { enabled: dispatch })
+  } }
+  const dictionaries = workspaceTranslations(test)
+  const panel = mountAllowed(scope, { sessionId: 'A', sessionRemote: remote, t: (key) => dictionaries.zh[key] })
+  test.after(panel.view.unmount)
+  await settleSessionPanel()
+  const picker = panel.picker
+  const dispatchField = () => nodes(picker.tree).find((node) => node.props?.field === 'enabled').props
+  const dispatchAlert = () => nodes(picker.tree).find((node) => node.props?.['data-error'] === 'dispatch')
+  assert.equal(dispatchField().checked, false)
+  assert.equal(await dispatchField().onChange(true), 'dispatch disk refused')
+  assert.equal(dispatchField().checked, false, 'failed write leaves the confirmed switch value')
+  assert.equal(dispatchField().disabled, false)
+  assert.equal(dispatchAlert().props.role, 'alert')
+  assert.equal(dispatchAlert().kids[0], 'dispatch disk refused')
+  assert.equal(dispatchAlert().props.style.overflowWrap, 'anywhere')
+  assert.equal(nodes(panel.view.tree).some((node) => node.props?.role === 'alert'), false,
+    'the tool whitelist column has no unrelated session error')
+  assert.equal(scope.calls.length, 0)
+
+  refuse = false
+  assert.equal(await dispatchField().onChange(true), null)
+  assert.equal(dispatchField().checked, true)
+  assert.equal(dispatchAlert(), undefined, 'a successful retry clears the local error')
+  assert.equal(nodes(panel.view.tree).some((node) => node.props?.role === 'alert'), false)
+  assert.equal(scope.calls.length, 0)
+  assert.equal(panel.session().props.checked, false, 'the session-only settings snapshot is still off')
 })

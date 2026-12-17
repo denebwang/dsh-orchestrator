@@ -37,10 +37,11 @@ function withoutRecovery(config) {
 
 function legacyConfig(allowedTools) {
   return {
-    enabled: true, worktreeIsolationEnabled: true, readOnlyEnabled: false,
+    enabled: false, worktreeIsolationEnabled: true, readOnlyEnabled: false,
     peerReadOnlyConsultEnabled: false, delegateInheritContextEnabled: false, workerRoute: null,
     workerAgentPreset: '',
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
+    scenarioRoutingPresets: [], scenarioRoutingActivePreset: '',
     superviseIntervalSeconds: 600, superviseMaxNoticesPerChild: 3,
     superviseUnlimited: false, allowedTools,
   }
@@ -141,6 +142,7 @@ test('scoped records are durable and preserve explicit empty/default snapshots',
   const key = encodeRecordKey(a.sessionId)
   assert.deepEqual(facility.rows.get(key), {
     sessionId: a.sessionId, config: { allowedTools: ['delegate', 'read'] }, revision: a.revision + 1,
+    dispatchEnabled: false,
     updatedAt: facility.rows.get(key).updatedAt,
   })
   const empty = await first.set(a.sessionId, [], custom.revision)
@@ -158,7 +160,10 @@ test('scoped records are durable and preserve explicit empty/default snapshots',
   assert.deepEqual((await reopened.get('B')).allowedTools, original)
   const cleared = await reopened.clear(a.sessionId, empty.revision)
   assert.deepEqual(cleared, { ...empty, enabled: false, allowedTools: ['glob'], config: defaultConfig(['glob']), revision: empty.revision + 1 })
-  assert.equal(facility.rows.has(key), false)
+  assert.deepEqual(facility.rows.get(key), {
+    sessionId: a.sessionId, config: {}, dispatchEnabled: false,
+    revision: cleared.revision, updatedAt: facility.rows.get(key).updatedAt,
+  })
   assert.deepEqual(globalAllowed, ['glob'])
   const stale = await reopened.set(a.sessionId, ['read'], empty.revision)
   assert.equal(stale.error.code, 'REVISION_CONFLICT')
@@ -333,17 +338,18 @@ test('scenario settings are normalized, copied, bounded and validated before sto
   const saved = await controller.setConfig('A', {
     scenarioRoutingEnabled: true, scenarioRoutingEntries: entries, allowedTools: ['read', 'read'],
   }, initial.revision)
-  const expected = [
+  const expectedRaw = [
     { scenario: '调研文档', provider: 'p', model: 'm', reasoningEffort: 'high', scenarioLabel: '调研' },
     { scenario: '实现', provider: 'p', model: 'm2' },
   ]
+  const expected = expectedRaw.map((entry) => ({ ...entry, enabled: true }))
   assert.equal(saved.config.scenarioRoutingEnabled, true)
   assert.deepEqual(saved.config.scenarioRoutingEntries, expected)
   assert.deepEqual(saved.allowedTools, ['read'])
   entries[0].model = 'mutated-input'
   saved.config.scenarioRoutingEntries[0].model = 'mutated-result'
   assert.deepEqual(controller.resolveSessionConfig('A').scenarioRoutingEntries, expected)
-  assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config.scenarioRoutingEntries, expected)
+  assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config.scenarioRoutingEntries, expectedRaw)
   const maximal = Array.from({ length: 64 }, (_, index) => ({ ...expected[0], scenario: String(index) }))
   const bounded = await controller.setConfig('A', { scenarioRoutingEntries: maximal }, saved.revision)
   assert.equal(bounded.config.scenarioRoutingEntries.length, 64)
@@ -543,8 +549,10 @@ test('recovery routes and scenario fallback chains stay isolated from callers at
   const noFallback = await controller.setConfig('A', {
     scenarioRoutingEntries: [{ scenario: 'Review', provider: 'p', model: 'm', fallbackRoutes: [] }],
   }, cleared.revision)
-  assert.deepEqual(noFallback.config.scenarioRoutingEntries, [{ scenario: 'Review', provider: 'p', model: 'm', fallbackRoutes: [] }])
-  assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config.scenarioRoutingEntries, noFallback.config.scenarioRoutingEntries)
+  assert.deepEqual(noFallback.config.scenarioRoutingEntries,
+    [{ scenario: 'Review', provider: 'p', model: 'm', enabled: false, fallbackRoutes: [] }])
+  assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config.scenarioRoutingEntries,
+    [{ scenario: 'Review', provider: 'p', model: 'm', fallbackRoutes: [] }])
 })
 
 test('scenario entries keep optional enabled and fallbackRoutes only when explicitly provided', async (t) => {
@@ -589,8 +597,10 @@ test('scenario entries keep optional enabled and fallbackRoutes only when explic
 
   const entries = [dirty, { ...clean, scenario: 'Legacy' }, expectedEmpty]
   const saved = await controller.setConfig('A', { scenarioRoutingEntries: entries }, before.revision)
-  assert.deepEqual(saved.config.scenarioRoutingEntries, [expectedDirty, { ...clean, scenario: 'Legacy' }, expectedEmpty])
-  assert.equal(Object.hasOwn(saved.config.scenarioRoutingEntries[1], 'enabled'), false)
+  assert.deepEqual(saved.config.scenarioRoutingEntries,
+    [expectedDirty, { ...clean, scenario: 'Legacy', enabled: false }, expectedEmpty])
+  const storedEntries = facility.rows.get(encodeRecordKey('A')).config.scenarioRoutingEntries
+  assert.equal(Object.hasOwn(storedEntries[1], 'enabled'), false)
   assert.equal(Object.hasOwn(saved.config.scenarioRoutingEntries[1], 'fallbackRoutes'), false)
   assert.deepEqual(saved.config.scenarioRoutingEntries[0].fallbackRoutes, expectedDirty.fallbackRoutes)
   assert.deepEqual(saved.config.scenarioRoutingEntries[2].fallbackRoutes, [])
@@ -635,11 +645,17 @@ test('clearing a scenario override immediately inherits the latest global config
   const latest = [{ scenario: '全局审查', provider: 'global', model: 'latest' }]
   global = { scenarioRoutingEnabled: true, scenarioRoutingEntries: latest }
   assert.equal(controller.resolveSessionConfig('A').scenarioRoutingEnabled, false)
-  assert.deepEqual(controller.resolveSessionConfig('A').scenarioRoutingEntries, local)
-  assert.deepEqual(controller.resolveSessionConfig('B'), { ...defaultConfig(), ...global })
+  assert.deepEqual(controller.resolveSessionConfig('A').scenarioRoutingEntries, local.map((entry) => ({ ...entry, enabled: false })))
+  assert.deepEqual(controller.resolveSessionConfig('B'), {
+    ...defaultConfig(), ...global,
+    scenarioRoutingEntries: latest.map((entry) => ({ ...entry, enabled: true })),
+  })
   const cleared = await controller.clear('A', overridden.revision)
   assert.equal(cleared.enabled, false)
-  assert.deepEqual(cleared.config, { ...defaultConfig(), ...global })
+  assert.deepEqual(cleared.config, {
+    ...defaultConfig(), ...global,
+    scenarioRoutingEntries: latest.map((entry) => ({ ...entry, enabled: true })),
+  })
 })
 
 test('the synchronous resolver layers defaults, explicit arrays, Team priority and child exemption', async (t) => {
@@ -708,13 +724,20 @@ for (const succeeds of [true, false]) {
     const a = blankRoot('A'), b = blankRoot('B')
     const agents = new Map([[a.id, a], [b.id, b]])
     agents.turnBoundaryOf = () => ({ lastTurn: 0, openTurnStartSeq: null })
-    const controller = createSessionTools({ ctx: { agents }, facility: memoryFacility({ hooks: { put: () => stored.promise } }) })
+    let blockPut = false
+    const controller = createSessionTools({ ctx: { agents },
+      facility: memoryFacility({ hooks: { put: async () => { if (blockPut) return stored.promise } } }) })
     t.after(() => { stored.resolve(false); return controller.close() })
     const before = await controller.get('A')
-    const saving = controller.setConfig('A', { enabled: false }, before.revision)
+    assert.equal(before.config.enabled, false, 'blank roots start with dispatch off')
+    const opted = await controller.setDispatch('A', true, before.revision)
+    assert.equal(opted.config.enabled, true)
+    blockPut = true
+    const saving = controller.setDispatch('A', false, opted.revision)
     let started = false
     const prompt = a.firstStep(() => { started = true; return controller.resolveSessionConfig(a).enabled })
-    assert.equal(await b.firstStep(() => controller.resolveSessionConfig(b).enabled), true)
+    assert.equal(await b.firstStep(() => controller.resolveSessionConfig(b).enabled), false,
+      'another root is unaffected by A opting in')
     assert.equal(started, false, 'the same-root wake must wait before tool-set resolution')
     assert.equal(controller.resolveSessionConfig(a).enabled, true)
     stored.resolve(succeeds)
@@ -725,24 +748,34 @@ for (const succeeds of [true, false]) {
 }
 
 test('the reservation follows the last queued Dispatch write, including a clear', async (t) => {
-  const deleting = deferred(), entered = deferred()
+  const releasing = deferred(), entered = deferred()
   const a = blankRoot('A')
   const agents = { get: () => a, turnBoundaryOf: () => ({ lastTurn: 0, openTurnStartSeq: null }) }
+  let blockPut = false
   const controller = createSessionTools({ ctx: { agents }, facility: memoryFacility({ hooks: {
-    async delete() { entered.resolve(); return deleting.promise },
+    async put() {
+      if (!blockPut) return
+      blockPut = false
+      entered.resolve()
+      await releasing.promise
+    },
   } }) })
-  t.after(() => { deleting.resolve(true); return controller.close() })
+  t.after(() => { releasing.resolve(); return controller.close() })
   const before = await controller.get('A')
-  const first = controller.setConfig('A', { enabled: false }, before.revision)
-  const second = controller.clear('A', before.revision + 1)
+  const scoped = await controller.set('A', ['read'], before.revision)
+  blockPut = true
+  const first = controller.setDispatch('A', false, scoped.revision)
+  const second = controller.clear('A', scoped.revision + 1)
   let started = false
   const prompt = a.firstStep(() => { started = true; return controller.resolveSessionConfig(a).enabled })
   await entered.promise
-  assert.equal((await first).config.enabled, false)
   assert.equal(started, false)
-  deleting.resolve(true)
-  assert.equal((await second).enabled, false)
-  assert.equal(await prompt, true)
+  releasing.resolve()
+  assert.equal((await first).config.enabled, false)
+  const cleared = await second
+  assert.equal(cleared.enabled, false, 'only the session-only snapshot was cleared')
+  assert.equal(cleared.config.enabled, false, 'the queued dispatch opt-out survived the clear')
+  assert.equal(await prompt, false)
 })
 
 for (const release of ['cancel', 'deadline', 'already started', 'busy', 'unrelated setting']) {
@@ -751,17 +784,21 @@ for (const release of ['cancel', 'deadline', 'already started', 'busy', 'unrelat
     const a = blankRoot('A')
     const agents = { get: () => a, turnBoundaryOf: () => ({ lastTurn: release === 'already started' ? 1 : 0, openTurnStartSeq: null }) }
     if (release === 'busy') a.runMaintenance = () => { throw Error('already has active work') }
-    const controller = createSessionTools({ ctx: { agents }, facility: memoryFacility({ hooks: { put: () => stored.promise } }) })
+    let blockPut = false
+    const controller = createSessionTools({ ctx: { agents },
+      facility: memoryFacility({ hooks: { put: async () => { if (blockPut) return stored.promise } } }) })
     t.after(() => { stored.resolve(false); return controller.close() })
     if (release === 'deadline') t.mock.timers.enable({ apis: ['setTimeout'] })
     const before = await controller.get('A')
+    const opted = await controller.setDispatch('A', true, before.revision)
+    blockPut = true
     const patch = release === 'unrelated setting' ? { allowedTools: [] } : { enabled: false }
-    const saving = controller.setConfig('A', patch, before.revision)
+    const saving = controller.setConfig('A', patch, opted.revision)
     if (release === 'cancel') a.cancel()
     if (release === 'deadline') t.mock.timers.tick(5000)
     assert.equal(await a.firstStep(() => controller.resolveSessionConfig(a).enabled), true)
     stored.resolve(true)
-    assert.deepEqual((await saving).config, { ...before.config, ...patch })
+    assert.deepEqual((await saving).config, { ...opted.config, ...patch })
   })
 }
 
@@ -774,10 +811,10 @@ test('failed, corrupt or missing storage never acknowledges a volatile session w
   assert.deepEqual(await controller.get('A'), initial)
   delete hooks.put
   const saved = await controller.set('A', ['read'], initial.revision)
-  hooks.delete = async () => { throw new Error('disk refused') }
+  hooks.put = async () => false
   assert.equal((await controller.clear('A', saved.revision)).error.code, 'STORAGE_WRITE_FAILED')
   assert.deepEqual(await controller.get('A'), saved)
-  delete hooks.delete
+  delete hooks.put
   assert.equal((await controller.clear('A', saved.revision)).enabled, false)
 
   const domains = [undefined, { open: async () => { throw new Error('open refused') } }, memoryFacility({
@@ -884,7 +921,8 @@ test('Typert binding exposes strict, top-level session resources and releases bo
   assert.deepEqual([...registered.keys()], createSessionToolsDescriptors().map(({ id }) => id))
   assert.deepEqual([...registered.values()].map(({ method, parameters }) => [method, parameters.map(({ name }) => name)]), [
     ['get', ['sessionId']], ['set', ['sessionId', 'allowedTools', 'expectedRevision']],
-    ['setConfig', ['sessionId', 'config', 'expectedRevision']], ['clear', ['sessionId', 'expectedRevision']],
+    ['setConfig', ['sessionId', 'config', 'expectedRevision']], ['setDispatch', ['sessionId', 'enabled', 'expectedRevision']],
+    ['clear', ['sessionId', 'expectedRevision']],
     ['getWorkspaceRouting', ['sessionId']], ['setWorkspaceRouting', ['sessionId', 'config']],
     [TOOL_CATALOG_METHOD, []], [SESSION_GOVERNANCE_METHOD, ['sessionId']],
   ])
@@ -1052,6 +1090,8 @@ test('unmodified lists follow collaboration across reopen, explicit empty and de
 test('old 12-field persisted snapshots hydrate with workerAgentPreset="" without dropping session config', async (t) => {
   const legacy12 = legacyConfig(['delegate', 'orchestrate'])
   delete legacy12.workerAgentPreset
+  delete legacy12.scenarioRoutingPresets
+  delete legacy12.scenarioRoutingActivePreset
   assert.equal(Object.keys(legacy12).length, 12)
   const row = { sessionId: 'legacy-12', config: legacy12, revision: 9, updatedAt: 200 }
   const facility = memoryFacility({ rows: new Map([[encodeRecordKey('legacy-12'), row]]) })
@@ -1068,7 +1108,7 @@ test('old 12-field persisted snapshots hydrate with workerAgentPreset="" without
   assert.equal(hydrated.revision, 9)
   assert.equal(hydrated.config.workerAgentPreset, '')
   assert.equal(hydrated.config.deleteWorktreeAfterMerge, false)
-  assert.equal(Object.keys(hydrated.config).length, 22)
+  assert.equal(Object.keys(hydrated.config).length, 24)
   assert.equal(controller.resolveSessionConfig('fresh').workerAgentPreset, 'global-ptc')
   assert.deepEqual(facility.rows.get(encodeRecordKey('legacy-12')), row, 'hydration must not rewrite disk')
 
@@ -1204,8 +1244,8 @@ test('workerAgentPreset and scenarioRoutingEntries[].agentPreset validate, trim,
   )
   assert.equal(saved.config.workerAgentPreset, 'session-ptc')
   assert.deepEqual(saved.config.scenarioRoutingEntries, [
-    { scenario: '批量', provider: 'p', model: 'm', agentPreset: 'worker-ptc' },
-    { scenario: '强继承', provider: 'p', model: 'm2', agentPreset: '__inherit__' },
+    { scenario: '批量', provider: 'p', model: 'm', agentPreset: 'worker-ptc', enabled: true },
+    { scenario: '强继承', provider: 'p', model: 'm2', agentPreset: '__inherit__', enabled: true },
   ])
   assert.equal(controller.resolveSessionConfig('B').workerAgentPreset, 'global-ptc')
   assert.deepEqual(result(saved), saved)
@@ -1603,7 +1643,7 @@ test('read-only catalog and governance extras are served by the Remote without a
   assert.equal((await service.getToolCatalog()), catalog)
   assert.deepEqual(calls, [['catalog', 0], ['governance', 'session-B'], ['catalog', 0]])
   assert.equal(registered.size, createSessionToolsDescriptors().length)
-  assert.equal(registered.size, 8)
+  assert.equal(registered.size, 9)
   await remote.dispose()
   assert.equal(remote.available, false)
   assert.equal(services.size + registered.size, 0)

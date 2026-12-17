@@ -28,6 +28,8 @@
 
 **dsh-orchestrator** lets several models work together in one DeepSeek Harness (DSH) session. The **main agent** breaks down the request and reviews the results. **Subagents** work in parallel in separate directories, so the main agent can merge one change and send another back for revision.
 
+> **Personal fork `2.0.0-fork.1`**: on upstream v2.0.0 this retains named routing presets (adapted to v2 row switches and fallback chains, with a compact summary selector and a horizontal workbench toolbar) and **dispatch mode explicitly enabled per conversation** (off by default; the legacy global `enabled` no longer applies). See [Fork notes](docs/FORK.md).
+
 ---
 
 https://github.com/user-attachments/assets/f540b545-c697-4bbc-abb2-d55f74041172

@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { parseSessionGovernanceResult, parseToolCatalogResult } from '../lib/session-tools.js'
+import { parseSessionGovernanceResult, parseToolCatalogResult, setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 import { REPEAT_TOOL_REMINDER_SOURCE_KIND } from '../lib/supervise.js'
 import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION } from '../lib/api.js'
 import { allowGuard } from '../lib/gate.js'
@@ -134,6 +134,7 @@ const namesOf = (list) => list.map((definition) => definition.name)
  */
 function fakeCtx({
   enabled = true,
+  legacyFixture = true,
   allowed,
   agents,
   sessions,
@@ -154,6 +155,7 @@ function fakeCtx({
     delegateInheritContextEnabled: false, workerAgentPreset: '',
     workerProvider: '', workerModel: '', workerReasoningEffort: '',
     scenarioRoutingEnabled: false, scenarioRoutingEntries: [],
+    scenarioRoutingPresets: [], scenarioRoutingActivePreset: '',
     autoRetryEnabled: true, autoRetryMaxAttempts: 2, workerFallbackEnabled: false,
     workerFallbackMode: 'manual', workerFallbackRoutes: [],
   }
@@ -225,6 +227,8 @@ function fakeCtx({
     workerAgentPreset: { get: () => state.workerAgentPreset },
     scenarioRoutingEnabled: { get: () => state.scenarioRoutingEnabled },
     scenarioRoutingEntries: { get: () => state.scenarioRoutingEntries },
+    scenarioRoutingPresets: { get: () => state.scenarioRoutingPresets },
+    scenarioRoutingActivePreset: { get: () => state.scenarioRoutingActivePreset },
     autoRetryEnabled: { get: () => state.autoRetryEnabled },
     autoRetryMaxAttempts: { get: () => state.autoRetryMaxAttempts },
     workerFallbackEnabled: { get: () => state.workerFallbackEnabled },
@@ -236,6 +240,9 @@ function fakeCtx({
     superviseUnlimited: { get: () => false },
     superviseNotifyOnNoProgress: { get: () => false },
   }
+  // Old assembly fixtures predate per-session opt-in. Registering the resolver is
+  // explicit and test-only; new behavior tests set legacyFixture:false.
+  if (legacyFixture) setSessionDispatchResolverForTests(ctx, () => state.enabled === true)
   return {
     ctx,
     config,
@@ -1421,6 +1428,13 @@ function beforeMessage(harness, exec, target) {
 }
 
 test('dispatch control uses confirmed launches and running messages but independent mode blocks idle resume', async () => {
+  assert.equal(mod.Config.fields.enabled.defaultValue, false, 'deprecated global dispatch field defaults off')
+  assert.deepEqual(mod.Config.fields.scenarioRoutingPresets.defaultValue, [])
+  assert.equal(mod.Config.fields.scenarioRoutingActivePreset.defaultValue, '')
+  assert.equal(mod.Config.fields.enabled.isVolatile, true)
+  assert.equal(mod.Config.fields.scenarioRoutingPresets.isVolatile, true)
+  assert.equal(mod.Config.fields.scenarioRoutingActivePreset.isVolatile, true)
+  assert.equal(mod.Config.fields.scenarioRoutingEnabled.defaultValue, false, 'per-row switches keep the legacy summary default')
   assert.equal(mod.Config.fields.mainAgentCollaborationEnabled.defaultValue, false)
   assert.equal(mod.Config.fields.childReusePolicy.defaultValue, 'adaptive')
   assert.equal(mod.Config.fields.childIdleTimeoutMinutes.defaultValue, 5)

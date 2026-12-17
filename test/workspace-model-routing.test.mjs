@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 import {
   MAX_FALLBACK_ROUTES,
   MAX_SCENARIO_ROUTING_ENTRIES,
@@ -437,6 +438,9 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   }
   t.after(async () => { for (const dispose of cleanup.reverse()) await dispose() })
   apply(ctx, options)
+  // Legacy fixture compatibility for the global routing checks below; explicit
+  // session dispatch checks near the end opt this root in through the real API.
+  setSessionDispatchResolverForTests(ctx, () => enabled === true)
   assert.equal(contexts.has('orchestrator:workspace-model-routing'), false)
   const routing = contexts.get('orchestrator:scenario-model-routing')
   const base = contexts.get('orchestrator:root-dispatch-rule')
@@ -474,6 +478,7 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   assert.equal(routing.text({ agent: other }), '')
   const cleared = await remote.clear(root.id, scoped.revision)
   assert.equal(cleared.enabled, false)
+  assert.equal(cleared.config.enabled, true, 'clearing the snapshot preserves the explicit local dispatch choice')
   assert.equal(routing.text({ agent: root }), '')
   options.scenarioRoutingEnabled = true
   assert.match(routing.text({ agent: root }), /global-model/)
@@ -487,6 +492,10 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   }
   options.scenarioRoutingEntries = [entry]
   enabled = false
+  assert.match(routing.text({ agent: root }), /代码审查 \| `provider-a` \| `model-a`/,
+    'a legacy global flip does not override the explicitly recorded local choice')
+  const off = await remote.setDispatch(root.id, false, cleared.revision)
+  assert.equal(off.config.enabled, false)
   assert.equal(routing.text({ agent: root }), '')
 })
 
