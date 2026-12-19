@@ -4659,6 +4659,58 @@ test('P2-2C 3A: DSH 0.3.0 settings.mutate migrates the legacy worker route at st
     'settled migration restores fallbackToPluginWhenOfficialUnset = false')
 })
 
+test('official subagentModelSelection beats stale legacy workerProvider/workerModel while explicit preset workerRoute still wins', async (t) => {
+  const specs = []
+  let officialRoute = { provider: 'official-p', model: 'official-m' }
+  const official = { defaultRoute: () => officialRoute }
+  const settings = { mutate: async () => true }
+  const subagents = {
+    resolveMaxDepth: () => 1,
+    async startActivation(spec) {
+      specs.push(spec)
+      return {
+        childId: `route-prec-${specs.length}`,
+        result: Promise.resolve({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }),
+        dispose: async () => {},
+      }
+    },
+  }
+  const { harness: h, services } = storageHarness(t, {}, { subagents })
+  services.set('subagentModelSelection', official)
+  services.set('settings', settings)
+  h.state.workerProvider = 'legacy-p'
+  h.state.workerModel = 'legacy-m'
+  h.state.workerReasoningEffort = 'high'
+  h.state.scenarioRoutingPresets = [
+    { id: 'legacy-preset', name: 'Legacy', entries: [] },
+    { id: 'explicit-preset', name: 'Explicit', entries: [], workerRoute: { provider: 'preset-p', model: 'preset-m', reasoningEffort: 'low' } },
+  ]
+  h.state.scenarioRoutingActivePreset = 'legacy-preset'
+  await coldRestartDelay()
+
+  const exec = phase2Exec(process.cwd())
+  await toolNamed(h, 'delegate').execute(
+    { description: 'official wins', prompt: 'do it', isolation: 'shared', writeScope: ['official-wins.js'] }, exec)
+  assert.deepEqual(specs[0].agentOptions, { provider: 'official-p', model: 'official-m', reasoningEffort: 'high' },
+    'stale legacy workerProvider/workerModel must not shadow official defaultModel via globalConfigFor or legacy preset inheritance')
+
+  await toolNamed(h, 'orchestrate').execute(
+    { items: [1], stages: [{ name: 's', prompt: 'p' }], writeScope: ['official-orch.js'] }, exec)
+  assert.deepEqual(specs[1].agentOptions, { provider: 'official-p', model: 'official-m', reasoningEffort: 'high' },
+    'orchestrate must also resolve live official defaultModel instead of stale legacy globals')
+
+  officialRoute = { provider: 'official-p', model: 'official-m-2' }
+  await toolNamed(h, 'delegate').execute(
+    { description: 'official live', prompt: 'do it', isolation: 'shared', writeScope: ['official-live.js'] }, exec)
+  assert.deepEqual(specs[2].agentOptions, { provider: 'official-p', model: 'official-m-2', reasoningEffort: 'high' })
+
+  h.state.scenarioRoutingActivePreset = 'explicit-preset'
+  await toolNamed(h, 'delegate').execute(
+    { description: 'explicit preset wins', prompt: 'do it', isolation: 'shared', writeScope: ['preset-wins.js'] }, exec)
+  assert.deepEqual(specs[3].agentOptions, { provider: 'preset-p', model: 'preset-m', reasoningEffort: 'low' },
+    'an explicit preset workerRoute continues to override the official default model')
+})
+
 test('P2-2C 3A: settings and subagentModelSelection registered after apply retry the migration via ctx.inject and persist the marker', async (t) => {
   const calls = []
   let officialRoute

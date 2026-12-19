@@ -6168,10 +6168,13 @@ test('official defaultModel is live, revision fenced and never rewrites enabled 
     { op: 'set', path: ['defaultModel'], value: { provider: 'q', model: 'two' } },
   ] })
   assert.deepEqual(plain(worker.calls[0]), { expected: 1, ops: [
+    { op: 'set', path: ['workerProvider'], value: '' },
+    { op: 'set', path: ['workerModel'], value: '' },
     { op: 'set', path: ['workerReasoningEffort'], value: 'low' },
   ] })
+  assert.deepEqual(worker.getSnapshot().value, { workerProvider: '', workerModel: '', workerReasoningEffort: 'low' })
   await row().onChange({ provider: 'q', model: 'two', effort: '' })
-  assert.equal(worker.getSnapshot().value.workerReasoningEffort, '')
+  assert.deepEqual(worker.getSnapshot().value, { workerProvider: '', workerModel: '', workerReasoningEffort: '' })
   await row().onChange({ provider: '', model: '', effort: '' })
   assert.deepEqual(plain(official.calls.at(-1)), { expected: 4, ops: [{ op: 'unset', path: ['defaultModel'] }] })
   assert.deepEqual(official.getSnapshot().value, { enabled: false, allowedModels })
