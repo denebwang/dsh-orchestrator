@@ -1434,6 +1434,8 @@ test('dispatch control uses confirmed launches and running messages but independ
   assert.equal(mod.Config.fields.enabled.isVolatile, true)
   assert.equal(mod.Config.fields.scenarioRoutingPresets.isVolatile, true)
   assert.equal(mod.Config.fields.scenarioRoutingActivePreset.isVolatile, true)
+  assert.equal(mod.Config.fields.scenarioRoutingPresets.inner.fields.workerRoute.defaultValue, undefined,
+    'omitted per-preset default subagent routes inherit the scope route')
   assert.equal(mod.Config.fields.scenarioRoutingEnabled.defaultValue, false, 'per-row switches keep the legacy summary default')
   assert.equal(mod.Config.fields.mainAgentCollaborationEnabled.defaultValue, false)
   assert.equal(mod.Config.fields.childReusePolicy.defaultValue, 'adaptive')

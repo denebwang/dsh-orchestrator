@@ -6645,6 +6645,7 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
         fallbackRoutes: [{ provider: 'provider', model: 'alternate', reasoningEffort: 'low' }] },
       { scenario: '文档撰写', provider: 'provider', model: 'disabled-row', enabled: false, fallbackRoutes: [] },
     ],
+    workerRoute: { provider: 'provider', model: 'daily-default-worker', reasoningEffort: 'low' },
   }
   const backup = {
     id: 'backup', name: '额度备用', entries: [
@@ -6652,6 +6653,7 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
       { scenario: '文档撰写', provider: 'provider', model: 'backup-disabled', enabled: false,
         fallbackRoutes: [{ provider: 'provider', model: 'worker' }] },
     ],
+    workerRoute: { provider: 'provider', model: 'backup-default-worker' },
   }
   const writes = []
   const draft = mount(ScenarioDraft, scenarioDraftProps({
@@ -6668,12 +6670,15 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
       enabled: latest.enabled, entries: latest.entries,
       routingPresets: latest.library?.presets ?? draft.props.routingPresets,
       routingActivePreset: latest.library?.activePreset ?? draft.props.routingActivePreset,
+      workerRoute: latest.library && Object.hasOwn(latest.library, 'workerRoute')
+        ? latest.library.workerRoute : draft.props.workerRoute,
     })
   }
   assert.equal(draft.tree.profiles.length, 2)
   assert.equal(draft.tree.activeProfileId, 'daily')
   assert.equal(draft.tree.rows[1].enabled, false)
   assert.equal(draft.tree.rows[0].fallbackRoutes[0].model, 'alternate')
+  assert.deepEqual(plain(draft.tree.workerRoute), plain(daily.workerRoute))
 
   // Toggle one row off and turn its fallback into explicit "none". The active profile
   // changes, while the inactive backup and shared dispatch-only state are untouched.
@@ -6685,7 +6690,17 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   assert.equal(writes.at(-1).entries[1].enabled, true)
   assert.deepEqual(writes.at(-1).entries[1].fallbackRoutes, [])
   assert.deepEqual(writes.at(-1).library.presets[0].entries, writes.at(-1).entries)
-  assert.deepEqual(writes.at(-1).library.presets[1], backup)
+  assert.deepEqual(writes.at(-1).library.presets[1], plain(backup))
+  echo()
+
+  // Editing the default subagent route belongs to the active preset and leaves
+  // both its scenario table and the inactive preset untouched.
+  const editedWorkerRoute = { provider: 'provider', model: 'daily-edited-worker', reasoningEffort: 'high' }
+  await draft.tree.saveDefaultWorkerRoute(editedWorkerRoute)
+  assert.deepEqual(writes.at(-1).library.workerRoute, editedWorkerRoute)
+  assert.deepEqual(writes.at(-1).library.presets[0].workerRoute, editedWorkerRoute)
+  assert.deepEqual(writes.at(-1).library.presets[1], plain(backup))
+  assert.deepEqual(plain(draft.tree.workerRoute), editedWorkerRoute)
   echo()
 
   // One quick switch writes the destination table, active id and whole library together.
@@ -6701,6 +6716,9 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   const switched = writes.at(-1)
   assert.equal(switched.enabled, true)
   assert.equal(switched.library.activePreset, 'backup')
+  assert.deepEqual(switched.library.workerRoute, plain(backup.workerRoute))
+  assert.deepEqual(plain(draft.tree.workerRoute), plain(backup.workerRoute),
+    'the active preset exposes its own default subagent route immediately')
   assert.deepEqual(switched.entries, plain(backup.entries), 'explicit empty and missing fallback remain distinct')
   assert.equal(switched.library.presets[0].entries[1].enabled, true, 'daily edit survives switching away')
   assert.deepEqual(switched.library.presets[0].entries[1].fallbackRoutes, [])
@@ -6712,6 +6730,7 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   assert.equal(writes.length, beforeRename + 1)
   assert.equal(writes.at(-1).library.presets[1].name, '额度耗尽备用')
   assert.deepEqual(writes.at(-1).library.presets[1].entries, plain(backup.entries))
+  assert.deepEqual(writes.at(-1).library.workerRoute, plain(backup.workerRoute))
   echo()
   const beforeDelete = writes.length
   await draft.tree.deleteProfile('backup')
@@ -6719,6 +6738,8 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   assert.equal(draft.tree.rows[1].enabled, true, 'deleting the active profile loads its neighbor intact')
   assert.equal(writes.length, beforeDelete + 1)
   assert.deepEqual(writes.at(-1).library.presets.map(({ id }) => id), ['daily'])
+  assert.deepEqual(writes.at(-1).library.workerRoute, editedWorkerRoute,
+    'deleting the active profile restores the neighbor default subagent route')
   assert.equal(draft.tree.canDeleteProfile, false)
 })
 
@@ -6744,6 +6765,9 @@ test('failed preset create, switch, rename and delete roll back to the last conf
     ['switch', async (draft) => { await draft.tree.switchProfile('backup') }],
     ['delete', async (draft) => { await draft.tree.deleteProfile('daily') }],
     ['rename', async (draft) => { await draft.tree.renameProfile('daily', '新名称') }],
+    ['default subagent route', async (draft) => {
+      await draft.tree.saveDefaultWorkerRoute({ provider: 'provider', model: 'unconfirmed-worker', reasoningEffort: 'high' })
+    }],
   ]) {
     const draft = mount(ScenarioDraft, failing)
     const before = snapshot(draft)
@@ -6752,6 +6776,7 @@ test('failed preset create, switch, rename and delete roll back to the last conf
     assert.equal(draft.tree.activeProfileId, 'daily', label)
     assert.equal(draft.tree.rows[0].enabled, true, label)
     assert.equal(draft.tree.rows[0].fallbackRoutes[0].model, 'alternate', label)
+    assert.deepEqual(plain(draft.tree.workerRoute), { provider: 'provider', model: 'worker' }, label)
     assert.equal(draft.tree.problem, 'disk refused', label)
     assert.equal(draft.tree.saving, false, label)
     assert.equal(draft.tree.canCreateProfile, true, label)
@@ -6774,38 +6799,52 @@ test('failed preset create, switch, rename and delete roll back to the last conf
 })
 
 test('global snapshots replace flat routing with the active named table and normalize nested fallbacks', () => {
-  const snapshot = plain(T.createGlobalSnapshot({
+  const plugin = {
     allowedTools: ['delegate'], enabled: true, scenarioRoutingEnabled: true,
     scenarioRoutingEntries: [{ scenario: 'Flat stale', provider: 'flat', model: 'old', enabled: true }],
     scenarioRoutingActivePreset: ' backup ',
     scenarioRoutingPresets: [
       null,
-      { id: 'daily', name: '日常', entries: [{ scenario: 'Daily', provider: 'p', model: 'd', enabled: true }] },
+      { id: 'daily', name: '日常', entries: [{ scenario: 'Daily', provider: 'p', model: 'd', enabled: true }],
+        workerRoute: { provider: 'daily', model: 'daily-worker', reasoningEffort: 'low' } },
       { id: 'backup', name: '备用', entries: [
         { scenario: ' Review ', provider: ' p ', model: ' b ', enabled: false,
           fallbackRoutes: [{ provider: ' f ', model: ' fb ', reasoningEffort: ' LOW ' }, { provider: 'q', model: 'r', reasoningEffort: 'OFF' }] },
       ] },
+      { id: 'follow', name: '跟随父模型', entries: [], workerRoute: null },
       { id: 'bad', name: ' ', entries: [] },
     ],
-  }, { workerProvider: 'provider', workerModel: 'worker' }))
+  }
+  const worker = { workerProvider: 'provider', workerModel: 'worker', workerReasoningEffort: 'low' }
+  const baseRoute = { provider: 'provider', model: 'worker', reasoningEffort: 'low' }
+  const snapshot = plain(T.createGlobalSnapshot(plugin, worker))
   assert.equal(snapshot.enabled, true, 'raw fixture value is retained only as a legacy client field')
   assert.equal(snapshot.scenarioRoutingEnabled, false, 'the effective summary is recomputed from the active table')
   assert.equal(snapshot.scenarioRoutingActivePreset, 'backup')
-  assert.deepEqual(snapshot.scenarioRoutingPresets.map(({ id }) => id), ['daily', 'backup'])
+  assert.deepEqual(snapshot.scenarioRoutingPresets.map(({ id }) => id), ['daily', 'backup', 'follow'])
+  assert.deepEqual(snapshot.scenarioRoutingPresets[0].workerRoute,
+    { provider: 'daily', model: 'daily-worker', reasoningEffort: 'low' })
+  assert.deepEqual(snapshot.scenarioRoutingPresets[1].workerRoute, baseRoute,
+    'a preset written before the feature inherits the scope default subagent route')
+  assert.equal(snapshot.scenarioRoutingPresets[2].workerRoute, null, 'explicit null follows the parent model')
+  assert.deepEqual(snapshot.workerRoute, baseRoute, 'the active backup preset inherits the scope route')
   assert.deepEqual(snapshot.scenarioRoutingEntries, [{
     scenario: 'Review', provider: 'p', model: 'b', enabled: false,
     fallbackRoutes: [{ provider: 'f', model: 'fb', reasoningEffort: 'LOW' }, { provider: 'q', model: 'r' }],
   }])
+  assert.deepEqual(plain(T.createGlobalSnapshot({ ...plugin, scenarioRoutingActivePreset: 'daily' }, worker)).workerRoute,
+    { provider: 'daily', model: 'daily-worker', reasoningEffort: 'low' })
+  assert.equal(plain(T.createGlobalSnapshot({ ...plugin, scenarioRoutingActivePreset: 'follow' }, worker)).workerRoute, null)
 })
 
 test('the routing workbench offers an explicit preset toolbar without squeezing the scenario list', async (test) => {
   const daily = { id: 'daily', name: '日常在线', entries: [
     { scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true,
       fallbackRoutes: [{ provider: 'provider', model: 'alternate', reasoningEffort: 'low' }] },
-  ] }
+  ], workerRoute: { provider: 'provider', model: 'daily-default-worker', reasoningEffort: 'low' } }
   const backup = { id: 'backup', name: '额度备用', entries: [
     { scenario: '代码审查', provider: 'provider', model: 'alternate', enabled: true, fallbackRoutes: [] },
-  ] }
+  ], workerRoute: { provider: 'provider', model: 'backup-default-worker' } }
   const remote = fakeScenarioRemote({ enabled: true, entries: plain(daily.entries), presets: [daily, backup], activePreset: 'daily' })
   const dictionaries = workspaceTranslations(test)
   const panel = mountScenarioSettings(test, {
@@ -6826,6 +6865,21 @@ test('the routing workbench offers an explicit preset toolbar without squeezing 
   assert.equal(stored().scenarioRoutingEnabled, true)
   assert.equal(stored().enabled, undefined, 'switching presets never toggles dispatch')
   assert.equal(quick().props.value, 'backup')
+  const routingSection = () => nodes(panel.picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
+  const topWorker = () => nodes(panel.picker.view.tree).find((node) => node.type === T.RouteRow)
+  assert.deepEqual(plain(routingSection().workerRoute), plain(backup.workerRoute))
+  assert.equal(topWorker().props.route.model, 'backup-default-worker')
+  // Editing the top "default subagent" row updates the active preset and its effective route.
+  const beforeWorkerEdit = remote.scope.calls.length
+  const editedWorkerRoute = { provider: 'provider', model: 'backup-edited-worker', reasoningEffort: 'high' }
+  await topWorker().props.onChange({ provider: 'provider', model: 'backup-edited-worker', effort: 'high' })
+  assert.equal(remote.scope.calls.length, beforeWorkerEdit + 1)
+  assert.deepEqual(plain(stored().scenarioRoutingPresets.find(({ id }) => id === 'backup').workerRoute), editedWorkerRoute)
+  assert.deepEqual(plain(stored().scenarioRoutingPresets.find(({ id }) => id === 'daily').workerRoute), plain(daily.workerRoute))
+  assert.deepEqual(plain(routingSection().workerRoute), editedWorkerRoute)
+  assert.equal(topWorker().props.route.model, 'backup-edited-worker')
+  assert.equal(topWorker().props.route.effort, 'high')
+  assert.equal(stored().workerProvider, undefined, 'the default route lives in the preset library, not a global worker override')
 
   const modal = panel.openModal()
   const all = () => modal.all()
@@ -6874,6 +6928,9 @@ test('the routing workbench offers an explicit preset toolbar without squeezing 
   assert.equal(stored().scenarioRoutingActivePreset, 'preset-1')
   assert.deepEqual(plain(stored().scenarioRoutingPresets.map(({ name }) => name)), ['日常在线', '应急备用', '第三套'])
   assert.deepEqual(plain(stored().scenarioRoutingEntries), plain(backup.entries), 'copy inherits enabled flags and empty fallback')
+  assert.deepEqual(plain(stored().scenarioRoutingPresets.at(-1).workerRoute), editedWorkerRoute,
+    'the new preset copies the source default subagent route')
+  assert.deepEqual(plain(routingSection().workerRoute), editedWorkerRoute)
   assert.equal(byField('scenario-profile').props.value, 'preset-1')
   assert.equal(byAction('cancel-create-scenario-profile'), undefined, 'leaving creation mode restores the normal toolbar')
 
@@ -6912,6 +6969,13 @@ test('a rejected preset save keeps confirmed preset active and reports the workb
   const status = modal.all().find((node) => node.props?.['data-save-status'] !== undefined)
   assert.equal(status.props['data-save-status'], 'error')
   assert.equal(status.kids[0], '未保存')
+  // A failed default subagent edit restores the active preset and effective route.
+  const beforeWorkerRoute = plain(routing().workerRoute)
+  const topWorker = nodes(panel.picker.view.tree).find((node) => node.type === T.RouteRow)
+  await topWorker.props.onChange({ provider: 'provider', model: 'unconfirmed-worker', effort: 'high' })
+  assert.deepEqual(plain(routing().workerRoute), beforeWorkerRoute)
+  assert.deepEqual(plain(routing().profiles[0].workerRoute), beforeWorkerRoute)
+  assert.equal(routing().problem, 'disk refused')
 })
 
 test('a rejected session dispatch toggle keeps the confirmed value and reports beside its switch', async (test) => {
@@ -6953,4 +7017,54 @@ test('a rejected session dispatch toggle keeps the confirmed value and reports b
   assert.equal(nodes(panel.view.tree).some((node) => node.props?.role === 'alert'), false)
   assert.equal(scope.calls.length, 0)
   assert.equal(panel.session().props.checked, false, 'the session-only settings snapshot is still off')
+})
+
+test('creating the first named preset copies the legacy default subagent route into the library', async (test) => {
+  const writes = []
+  const currentRoute = { provider: 'provider', model: 'legacy-worker', reasoningEffort: 'low' }
+  const draft = mount(ScenarioDraft, scenarioDraftProps({
+    enabled: true, entries: [{ scenario: '代码审查', provider: 'provider', model: 'worker' }],
+    workerRoute: currentRoute,
+    onSave: async (nextEnabled, entries, library) => {
+      writes.push(plain({ enabled: nextEnabled, entries, library }))
+      return null
+    },
+  }))
+  test.after(draft.unmount)
+  assert.equal(draft.tree.persisted, false)
+  assert.deepEqual(plain(draft.tree.workerRoute), currentRoute)
+  const creating = draft.tree.createProfile('第三套')
+  assert.equal(draft.tree.persisted, true)
+  assert.deepEqual(plain(draft.tree.profiles.map(({ id, workerRoute }) => [id, workerRoute])), [
+    ['__default__', currentRoute], ['preset-1', currentRoute],
+  ], 'the copied preset and persisted synthetic default both keep the current route')
+  await creating
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].library.workerRoute, currentRoute)
+  assert.deepEqual(writes[0].library.presets.map(({ workerRoute }) => workerRoute), [currentRoute, currentRoute])
+  assert.equal(writes[0].library.activePreset, 'preset-1')
+})
+
+test('an active preset can explicitly choose follow-parent for its default subagent route', async (test) => {
+  const writes = []
+  const preset = {
+    id: 'daily', name: '日常在线', entries: [{ scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true }],
+    workerRoute: { provider: 'provider', model: 'daily-worker' },
+  }
+  const draft = mount(ScenarioDraft, scenarioDraftProps({
+    enabled: true, entries: preset.entries, routingPresets: [preset], routingActivePreset: 'daily',
+    workerRoute: { provider: 'provider', model: 'daily-worker' },
+    onSave: async (nextEnabled, entries, library) => {
+      writes.push(plain({ enabled: nextEnabled, entries, library }))
+      return null
+    },
+  }))
+  test.after(draft.unmount)
+  assert.deepEqual(plain(draft.tree.workerRoute), { provider: 'provider', model: 'daily-worker' })
+  await draft.tree.saveDefaultWorkerRoute(null)
+  assert.equal(writes.length, 1)
+  assert.equal(Object.hasOwn(writes[0].library, 'workerRoute'), true)
+  assert.equal(writes[0].library.workerRoute, null, 'null is serialized explicitly instead of being dropped')
+  assert.equal(writes[0].library.presets[0].workerRoute, null)
+  assert.equal(draft.tree.workerRoute, null)
 })

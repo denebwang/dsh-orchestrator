@@ -10,6 +10,7 @@ import {
   materializeScenarioRoutingEntries,
   normalizeScenarioRoutingPresets,
   parseScenarioRoutingPresets,
+  resolvePresetWorkerRoute,
   resolveScenarioRoutingEntries,
   sanitizeScenarioRoutingPresets,
 } from '../lib/workspace-model-routing.js'
@@ -67,6 +68,7 @@ test('v2 per-entry switches and fallback chains survive normalization and preset
   const [normalized] = normalizeScenarioRoutingPresets([raw], false)
   assert.deepEqual(normalized, {
     id: 'rich', name: '备用',
+    workerRoute: null,
     entries: [
       {
         scenario: 'Review', provider: 'p', model: 'm', reasoningEffort: 'HIGH', agentPreset: 'worker-ptc',
@@ -228,8 +230,8 @@ test('partial named-routing overrides inherit their sibling fields while a legac
   assert.equal(selected.error, undefined)
   assert.equal(selected.config.scenarioRoutingActivePreset, 'backup')
   assert.deepEqual(selected.config.scenarioRoutingPresets, [
-    { ...daily, entries: [enabled(route('daily-model'))] },
-    { ...backup, entries: [enabled(route('backup-model'))] },
+    { ...daily, entries: [enabled(route('daily-model'))], workerRoute: null },
+    { ...backup, entries: [enabled(route('backup-model'))], workerRoute: null },
   ])
   assert.deepEqual(selected.config.scenarioRoutingEntries, [enabled(route('backup-model'))])
   assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config, { scenarioRoutingActivePreset: 'backup' })
@@ -274,6 +276,9 @@ test('invalid named preset payloads are rejected without changing the stored ses
     { scenarioRoutingPresets: [preset('a', 'A', 'm'), preset('a', 'B', 'n')] },
     { scenarioRoutingPresets: [{ id: 'missing-entries', name: 'Broken' }] },
     { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), entries: [{ ...route('m'), enabled: 'yes' }] }] },
+    { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), workerRoute: 'p/m' }] },
+    { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), workerRoute: { provider: 'p' } }] },
+    { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), workerRoute: { provider: 'p', model: 'm', effort: 'high' } }] },
   ]) {
     const result = await controller.setConfig('A', bad, before.revision)
     assert.equal(result.error.code, 'INVALID_ARGUMENT')
@@ -373,4 +378,129 @@ test('the dispatch Remote descriptor is strict and exposed beside the other sess
   assert.equal(parseEnabled(true), true)
   assert.equal(parseEnabled(false), false)
   for (const invalid of [1, 'true', null, undefined, {}]) assert.throws(() => parseEnabled(invalid), TypeError)
+})
+
+test('each preset validates its own default subagent route and legacy presets inherit the scope route once', () => {
+  const flat = { provider: 'flat', model: 'default-worker', reasoningEffort: 'medium' }
+  const rich = {
+    id: ' rich ', name: ' 主力 ', entries: [route('m')],
+    workerRoute: { provider: ' own ', model: ' worker ', reasoningEffort: ' HIGH ' },
+  }
+  assert.deepEqual(parseScenarioRoutingPresets([rich]), [{
+    id: 'rich', name: '主力', entries: [route('m')],
+    workerRoute: { provider: 'own', model: 'worker', reasoningEffort: 'HIGH' },
+  }])
+  assert.deepEqual(parseScenarioRoutingPresets([preset('old', '旧预设', 'm')]), [preset('old', '旧预设', 'm')],
+    'the optional workerRoute field is absent from legacy parsed data')
+  for (const bad of [
+    { ...preset('bad', 'Bad', 'm'), workerRoute: 'p/m' },
+    { ...preset('bad', 'Bad', 'm'), workerRoute: { provider: 'p' } },
+    { ...preset('bad', 'Bad', 'm'), workerRoute: { provider: ' ', model: 'm' } },
+    { ...preset('bad', 'Bad', 'm'), workerRoute: { provider: 'p', model: 'm', effort: 'high' } },
+    { ...preset('bad', 'Bad', 'm'), defaultSubagentRoute: flat },
+  ]) assert.throws(() => parseScenarioRoutingPresets([bad]), TypeError)
+
+  const raw = [
+    preset('legacy', '旧预设', 'm'),
+    { ...preset('follow-parent', '跟随父模型', 'm'), workerRoute: null },
+    { ...preset('own', '独立默认', 'm'), workerRoute: { provider: 'own', model: 'worker' } },
+  ]
+  const normalized = normalizeScenarioRoutingPresets(raw, true, flat)
+  assert.deepEqual(normalized.map(({ id, workerRoute }) => [id, workerRoute]), [
+    ['legacy', flat],
+    ['follow-parent', null],
+    ['own', { provider: 'own', model: 'worker' }],
+  ])
+  assert.equal(Object.hasOwn(raw[0], 'workerRoute'), false, 'normalization never mutates stored input')
+  assert.deepEqual(resolvePresetWorkerRoute(flat, [preset('old', '旧', 'm')], 'old'), flat)
+  assert.deepEqual(resolvePresetWorkerRoute(flat, normalized, 'legacy'), flat)
+  assert.equal(resolvePresetWorkerRoute(flat, normalized, 'follow-parent'), null)
+  assert.deepEqual(resolvePresetWorkerRoute(flat, normalized, 'own'), { provider: 'own', model: 'worker' })
+  assert.deepEqual(resolvePresetWorkerRoute(flat, normalized, 'missing'), flat)
+  assert.equal(resolvePresetWorkerRoute(null, normalized, 'missing'), null)
+  normalized[0].workerRoute.model = 'mutated'
+  assert.equal(flat.model, 'default-worker', 'inherited route is an independent copy')
+
+  const config = createSessionTools({ globalConfigFor: () => ({
+    workerRoute: flat, scenarioRoutingPresets: normalized, scenarioRoutingActivePreset: 'own',
+  }) }).resolveSessionConfig('A')
+  assert.deepEqual(config.workerRoute, { provider: 'own', model: 'worker' })
+})
+
+test('the active preset supplies the default subagent route globally, per session, and across clear', async (t) => {
+  const facility = memoryFacility()
+  const flat = { provider: 'flat', model: 'flat-worker', reasoningEffort: 'medium' }
+  const own = { provider: 'own', model: 'own-worker', reasoningEffort: 'high' }
+  const daily = preset('daily', '日常', 'daily-model') // old preset without workerRoute inherits the scope
+  const main = { ...preset('main', '主力', 'main-model'), workerRoute: own }
+  const none = { ...preset('none', '跟随父模型', 'none-model'), workerRoute: null }
+  const library = [daily, main, none]
+  let global = {
+    workerRoute: flat, scenarioRoutingEnabled: true, scenarioRoutingEntries: [route('global-flat')],
+    scenarioRoutingPresets: library, scenarioRoutingActivePreset: 'daily',
+  }
+  const controller = createSessionTools({ facility, globalConfigFor: () => global })
+  t.after(() => controller.close())
+
+  let config = controller.resolveSessionConfig('A')
+  assert.deepEqual(config.workerRoute, flat, 'a pre-feature preset inherits the current flat default worker route')
+  global = { ...global, workerRoute: { provider: 'flat', model: 'flat-worker-2', reasoningEffort: 'low' } }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerRoute,
+    { provider: 'flat', model: 'flat-worker-2', reasoningEffort: 'low' })
+  global = { ...global, scenarioRoutingActivePreset: 'main' }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerRoute, own)
+  global = { ...global, scenarioRoutingActivePreset: 'none' }
+  assert.equal(controller.resolveSessionConfig('A').workerRoute, null, 'the preset can explicitly follow the parent model')
+  global = { ...global, scenarioRoutingActivePreset: 'missing' }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerRoute,
+    { provider: 'flat', model: 'flat-worker-2', reasoningEffort: 'low' })
+  global = { ...global, workerRoute: flat, scenarioRoutingActivePreset: 'daily' }
+
+  // Complete session snapshots freeze both the library and its active default subagent route.
+  let before = await controller.get('A')
+  const saved = await controller.setConfig('A', {
+    workerRoute: own, scenarioRoutingEnabled: true, scenarioRoutingEntries: main.entries,
+    scenarioRoutingPresets: library, scenarioRoutingActivePreset: 'main',
+  }, before.revision)
+  assert.equal(saved.error, undefined)
+  assert.deepEqual(saved.config.workerRoute, own)
+  assert.deepEqual(saved.config.scenarioRoutingEntries, [enabled(route('main-model'))])
+  assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config.workerRoute, own)
+  assert.deepEqual(controller.resolveSessionConfig('B').workerRoute, flat)
+  const child = { session: { id: 'child', header: { rootSessionId: 'A', delegationDepth: 1 } } }
+  assert.deepEqual(controller.resolveSessionConfig(child).workerRoute, own)
+
+  // Global library/route changes never rewrite the frozen session.
+  global = { ...global, workerRoute: { provider: 'new-flat', model: 'new-flat-model' },
+    scenarioRoutingPresets: [daily, { ...main, workerRoute: { provider: 'new-own', model: 'changed' } }, none],
+    scenarioRoutingActivePreset: 'main' }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerRoute, own)
+  assert.deepEqual(controller.resolveSessionConfig('B').workerRoute, { provider: 'new-own', model: 'changed' })
+
+  // A partial active-id patch inherits the live library and its per-preset route.
+  before = await controller.get('C')
+  const selected = await controller.setConfig('C', { scenarioRoutingActivePreset: 'main' }, before.revision)
+  assert.equal(selected.error, undefined)
+  assert.deepEqual(selected.config.workerRoute, { provider: 'new-own', model: 'changed' })
+  assert.deepEqual(facility.rows.get(encodeRecordKey('C')).config, { scenarioRoutingActivePreset: 'main' })
+
+  // A flat explicit null overrides a non-null global route once named routing is inactive.
+  before = await controller.get('D')
+  const followed = await controller.setConfig('D', { workerRoute: null, scenarioRoutingActivePreset: '' }, before.revision)
+  assert.equal(followed.error, undefined)
+  assert.equal(followed.config.workerRoute, null)
+  assert.equal(controller.resolveSessionConfig('D').workerRoute, null)
+  assert.deepEqual(facility.rows.get(encodeRecordKey('D')).config,
+    { workerRoute: null, scenarioRoutingActivePreset: '' })
+
+  const switched = await controller.setConfig('A', {
+    workerRoute: null, scenarioRoutingEntries: none.entries,
+    scenarioRoutingPresets: library, scenarioRoutingActivePreset: 'none',
+  }, saved.revision)
+  assert.equal(switched.error, undefined)
+  assert.equal(switched.config.workerRoute, null)
+  assert.deepEqual(switched.config.scenarioRoutingEntries, [enabled(route('none-model'))])
+  const cleared = await controller.clear('A', switched.revision)
+  assert.deepEqual(cleared.config.workerRoute, { provider: 'new-own', model: 'changed' })
+  assert.equal(cleared.config.scenarioRoutingActivePreset, 'main')
 })
