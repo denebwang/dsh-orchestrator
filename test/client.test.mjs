@@ -2771,15 +2771,14 @@ function fakeScenarioRemote(initial = {}) {
   const scope = fakeScope({ initial: {
     scenarioRoutingEnabled: initial.enabled === true, scenarioRoutingEntries: initial.entries ?? [],
     scenarioRoutingPresets: initial.presets ?? [], scenarioRoutingActivePreset: initial.activePreset ?? '',
-    workerFallbackRoutes: initial.fallbackRoutes ?? [],
   } })
   return {
     scope,
     get calls() {
       return scope.calls.map(({ ops }) => ['mutate', 'orch', Object.fromEntries(ops.map(({ path, value }) => [
-        ({ scenarioRoutingEnabled: 'enabled', scenarioRoutingEntries: 'entries', scenarioRoutingPresets: 'presets',
-          scenarioRoutingActivePreset: 'activePreset', workerFallbackRoutes: 'fallbackRoutes' })[path[0]] ?? path[0],
-        plain(value),
+        path[0] === 'scenarioRoutingEnabled' ? 'enabled'
+          : path[0] === 'scenarioRoutingEntries' ? 'entries'
+            : path[0] === 'scenarioRoutingPresets' ? 'presets' : 'activePreset', plain(value),
       ]))])
     },
     async call(method, id) {
@@ -6288,7 +6287,7 @@ test('two-step workbench saves retry limits, modes and ordered fallback routes w
   remote.scope.externalSet({ workerFallbackRoutes: Array(16).fill(a) })
   assert.equal(rows().length, 16)
   assert.equal(modal.all().some(n => n.props?.label === 'fallback.add'), false)
-  assert.deepEqual(plain(value().scenarioRoutingEntries), [])
+  assert.deepEqual(value().scenarioRoutingEntries, [])
 })
 
 test('session scope uses only setConfig for the model, retry settings and fallback chains', async test => {
@@ -6314,7 +6313,7 @@ test('session scope uses only setConfig for the model, retry settings and fallba
   assert.deepEqual(calls, [
     ['setConfig', 'S1', { workerRoute: route }, 4],
     ['setConfig', 'S1', { autoRetryEnabled: false }, 5],
-    ['setConfig', 'S1', { scenarioRoutingEnabled: false, scenarioRoutingEntries: [], workerFallbackRoutes: [route] }, 6],
+    ['setConfig', 'S1', { workerFallbackRoutes: [route] }, 6],
   ])
   assert.deepEqual([worker.calls, official.calls], [[], []])
 })
@@ -6646,17 +6645,12 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
         fallbackRoutes: [{ provider: 'provider', model: 'alternate', reasoningEffort: 'low' }] },
       { scenario: '文档撰写', provider: 'provider', model: 'disabled-row', enabled: false, fallbackRoutes: [] },
     ],
-    defaultFallbackRoutes: [{ provider: 'provider', model: 'daily-default', reasoningEffort: 'low' }],
   }
   const backup = {
     id: 'backup', name: '额度备用', entries: [
       { scenario: '代码审查', provider: 'provider', model: 'alternate', enabled: true, fallbackRoutes: [] },
       { scenario: '文档撰写', provider: 'provider', model: 'backup-disabled', enabled: false,
         fallbackRoutes: [{ provider: 'provider', model: 'worker' }] },
-    ],
-    defaultFallbackRoutes: [
-      { provider: 'provider', model: 'backup-default' },
-      { provider: 'provider', model: 'backup-default-2', reasoningEffort: 'high' },
     ],
   }
   const writes = []
@@ -6674,14 +6668,12 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
       enabled: latest.enabled, entries: latest.entries,
       routingPresets: latest.library?.presets ?? draft.props.routingPresets,
       routingActivePreset: latest.library?.activePreset ?? draft.props.routingActivePreset,
-      defaultFallbackRoutes: latest.library?.defaultFallbackRoutes ?? draft.props.defaultFallbackRoutes,
     })
   }
   assert.equal(draft.tree.profiles.length, 2)
   assert.equal(draft.tree.activeProfileId, 'daily')
   assert.equal(draft.tree.rows[1].enabled, false)
   assert.equal(draft.tree.rows[0].fallbackRoutes[0].model, 'alternate')
-  assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), plain(daily.defaultFallbackRoutes))
 
   // Toggle one row off and turn its fallback into explicit "none". The active profile
   // changes, while the inactive backup and shared dispatch-only state are untouched.
@@ -6696,23 +6688,6 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   assert.deepEqual(writes.at(-1).library.presets[1], backup)
   echo()
 
-  // Editing the default fallback models belongs to the active preset only and is
-  // persisted with that preset's already-edited scenario table.
-  const beforeFallbackEdit = writes.length
-  const editedDefaults = [
-    { provider: 'provider', model: 'daily-default-edited', reasoningEffort: 'high' },
-    { provider: 'provider', model: 'daily-default-second' },
-  ]
-  await draft.tree.saveDefaultFallbackRoutes(editedDefaults)
-  assert.equal(writes.length, beforeFallbackEdit + 1)
-  assert.deepEqual(writes.at(-1).library.defaultFallbackRoutes, editedDefaults)
-  assert.deepEqual(writes.at(-1).library.presets[0].defaultFallbackRoutes, editedDefaults)
-  assert.deepEqual(writes.at(-1).library.presets[0].entries, writes.at(-1).entries)
-  assert.deepEqual(writes.at(-1).library.presets[1], backup, 'the inactive preset fallback models stay untouched')
-  assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), editedDefaults)
-  echo()
-  assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), editedDefaults)
-
   // One quick switch writes the destination table, active id and whole library together.
   const writesBeforeSwitch = writes.length
   const switching = draft.tree.switchProfile('backup')
@@ -6726,9 +6701,6 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   const switched = writes.at(-1)
   assert.equal(switched.enabled, true)
   assert.equal(switched.library.activePreset, 'backup')
-  assert.deepEqual(switched.library.defaultFallbackRoutes, plain(backup.defaultFallbackRoutes))
-  assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), plain(backup.defaultFallbackRoutes),
-    'the active preset exposes its own default fallback models immediately')
   assert.deepEqual(switched.entries, plain(backup.entries), 'explicit empty and missing fallback remain distinct')
   assert.equal(switched.library.presets[0].entries[1].enabled, true, 'daily edit survives switching away')
   assert.deepEqual(switched.library.presets[0].entries[1].fallbackRoutes, [])
@@ -6740,7 +6712,6 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   assert.equal(writes.length, beforeRename + 1)
   assert.equal(writes.at(-1).library.presets[1].name, '额度耗尽备用')
   assert.deepEqual(writes.at(-1).library.presets[1].entries, plain(backup.entries))
-  assert.deepEqual(writes.at(-1).library.defaultFallbackRoutes, plain(backup.defaultFallbackRoutes))
   echo()
   const beforeDelete = writes.length
   await draft.tree.deleteProfile('backup')
@@ -6748,18 +6719,16 @@ test('named routing profiles own complete v2 tables: per-row switches, fallback 
   assert.equal(draft.tree.rows[1].enabled, true, 'deleting the active profile loads its neighbor intact')
   assert.equal(writes.length, beforeDelete + 1)
   assert.deepEqual(writes.at(-1).library.presets.map(({ id }) => id), ['daily'])
-  assert.deepEqual(writes.at(-1).library.defaultFallbackRoutes, editedDefaults,
-    'deleting the active profile restores the neighbor fallback models')
   assert.equal(draft.tree.canDeleteProfile, false)
 })
 
 test('failed preset create, switch, rename and delete roll back to the last confirmed state', async (test) => {
   const daily = { id: 'daily', name: '日常在线', entries: [
     { scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true, fallbackRoutes: [{ provider: 'provider', model: 'alternate' }] },
-  ], defaultFallbackRoutes: [{ provider: 'provider', model: 'confirmed-default' }] }
+  ] }
   const backup = { id: 'backup', name: '额度备用', entries: [
     { scenario: '代码审查', provider: 'provider', model: 'alternate', enabled: false, fallbackRoutes: [] },
-  ], defaultFallbackRoutes: [{ provider: 'provider', model: 'backup-default' }] }
+  ] }
   const failing = scenarioDraftProps({
     enabled: true, routingPresets: [daily, backup], routingActivePreset: 'daily', entries: plain(daily.entries),
     onSave: async () => 'disk refused',
@@ -6775,9 +6744,6 @@ test('failed preset create, switch, rename and delete roll back to the last conf
     ['switch', async (draft) => { await draft.tree.switchProfile('backup') }],
     ['delete', async (draft) => { await draft.tree.deleteProfile('daily') }],
     ['rename', async (draft) => { await draft.tree.renameProfile('daily', '新名称') }],
-    ['fallback models', async (draft) => {
-      await draft.tree.saveDefaultFallbackRoutes([{ provider: 'provider', model: 'unconfirmed-default' }])
-    }],
   ]) {
     const draft = mount(ScenarioDraft, failing)
     const before = snapshot(draft)
@@ -6786,7 +6752,6 @@ test('failed preset create, switch, rename and delete roll back to the last conf
     assert.equal(draft.tree.activeProfileId, 'daily', label)
     assert.equal(draft.tree.rows[0].enabled, true, label)
     assert.equal(draft.tree.rows[0].fallbackRoutes[0].model, 'alternate', label)
-    assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), [{ provider: 'provider', model: 'confirmed-default' }], label)
     assert.equal(draft.tree.problem, 'disk refused', label)
     assert.equal(draft.tree.saving, false, label)
     assert.equal(draft.tree.canCreateProfile, true, label)
@@ -6808,44 +6773,14 @@ test('failed preset create, switch, rename and delete roll back to the last conf
   assert.equal(legacy.tree.canDeleteProfile, false)
 })
 
-test('a legacy flat routing table edits default fallback models without creating a named library', async (test) => {
-  const writes = []
-  const legacyDefaults = [{ provider: 'provider', model: 'legacy-default' }]
-  const draft = mount(ScenarioDraft, scenarioDraftProps({
-    enabled: true, entries: [{ scenario: '代码审查', provider: 'provider', model: 'worker' }],
-    defaultFallbackRoutes: legacyDefaults,
-    onSave: async (nextEnabled, entries, library) => {
-      writes.push(plain({ enabled: nextEnabled, entries, ...(library ? { library } : {}) }))
-      return null
-    },
-  }))
-  test.after(draft.unmount)
-  assert.equal(draft.tree.profiles.length, 1)
-  assert.equal(draft.tree.profiles[0].id, '__default__')
-  assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), legacyDefaults)
-  const nextDefaults = [{ provider: 'provider', model: 'new-legacy-default' }]
-  await draft.tree.saveDefaultFallbackRoutes(nextDefaults)
-  assert.equal(writes.length, 1)
-  assert.deepEqual(writes.at(-1).library, { defaultFallbackRoutes: nextDefaults },
-    'the flat-only save does not persist the synthetic profile as a named preset')
-  assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), nextDefaults)
-  assert.equal(draft.tree.profiles.length, 1)
-  // Simulate the parent echo while the synthetic profile is still the only one.
-  draft.update({ defaultFallbackRoutes: nextDefaults })
-  assert.deepEqual(plain(draft.tree.defaultFallbackRoutes), nextDefaults)
-  assert.equal(draft.tree.rows[0].route.model, 'worker')
-})
-
 test('global snapshots replace flat routing with the active named table and normalize nested fallbacks', () => {
   const snapshot = plain(T.createGlobalSnapshot({
     allowedTools: ['delegate'], enabled: true, scenarioRoutingEnabled: true,
     scenarioRoutingEntries: [{ scenario: 'Flat stale', provider: 'flat', model: 'old', enabled: true }],
-    workerFallbackRoutes: [{ provider: 'flat', model: 'existing-default-fallback' }],
     scenarioRoutingActivePreset: ' backup ',
     scenarioRoutingPresets: [
       null,
-      { id: 'daily', name: '日常', entries: [{ scenario: 'Daily', provider: 'p', model: 'd', enabled: true }],
-        defaultFallbackRoutes: [{ provider: 'p', model: 'daily-default' }] },
+      { id: 'daily', name: '日常', entries: [{ scenario: 'Daily', provider: 'p', model: 'd', enabled: true }] },
       { id: 'backup', name: '备用', entries: [
         { scenario: ' Review ', provider: ' p ', model: ' b ', enabled: false,
           fallbackRoutes: [{ provider: ' f ', model: ' fb ', reasoningEffort: ' LOW ' }, { provider: 'q', model: 'r', reasoningEffort: 'OFF' }] },
@@ -6857,13 +6792,6 @@ test('global snapshots replace flat routing with the active named table and norm
   assert.equal(snapshot.scenarioRoutingEnabled, false, 'the effective summary is recomputed from the active table')
   assert.equal(snapshot.scenarioRoutingActivePreset, 'backup')
   assert.deepEqual(snapshot.scenarioRoutingPresets.map(({ id }) => id), ['daily', 'backup'])
-  assert.deepEqual(snapshot.scenarioRoutingPresets[0].defaultFallbackRoutes,
-    [{ provider: 'p', model: 'daily-default' }])
-  assert.deepEqual(snapshot.scenarioRoutingPresets[1].defaultFallbackRoutes,
-    [{ provider: 'flat', model: 'existing-default-fallback' }],
-    'a pre-fork.2 preset inherits the scope default models without mutating its stored peers')
-  assert.deepEqual(snapshot.workerFallbackRoutes, [{ provider: 'flat', model: 'existing-default-fallback' }],
-    'the active backup preset supplies the effective default fallback models')
   assert.deepEqual(snapshot.scenarioRoutingEntries, [{
     scenario: 'Review', provider: 'p', model: 'b', enabled: false,
     fallbackRoutes: [{ provider: 'f', model: 'fb', reasoningEffort: 'LOW' }, { provider: 'q', model: 'r' }],
@@ -6874,10 +6802,10 @@ test('the routing workbench offers an explicit preset toolbar without squeezing 
   const daily = { id: 'daily', name: '日常在线', entries: [
     { scenario: '代码审查', provider: 'provider', model: 'worker', enabled: true,
       fallbackRoutes: [{ provider: 'provider', model: 'alternate', reasoningEffort: 'low' }] },
-  ], defaultFallbackRoutes: [{ provider: 'provider', model: 'daily-default', reasoningEffort: 'low' }] }
+  ] }
   const backup = { id: 'backup', name: '额度备用', entries: [
     { scenario: '代码审查', provider: 'provider', model: 'alternate', enabled: true, fallbackRoutes: [] },
-  ], defaultFallbackRoutes: [{ provider: 'provider', model: 'backup-default' }] }
+  ] }
   const remote = fakeScenarioRemote({ enabled: true, entries: plain(daily.entries), presets: [daily, backup], activePreset: 'daily' })
   const dictionaries = workspaceTranslations(test)
   const panel = mountScenarioSettings(test, {
@@ -6891,12 +6819,10 @@ test('the routing workbench offers an explicit preset toolbar without squeezing 
   const beforeSwitch = remote.scope.calls.length
   await quick().props.onChange({ target: { value: 'backup' } })
   assert.equal(remote.scope.calls.length, beforeSwitch + 1, 'quick switching is one atomic save')
-  assert.equal(remote.scope.calls.at(-1).ops.length, 5,
-    'summary, scenario table, library, active id and default fallback models commit together')
+  assert.equal(remote.scope.calls.at(-1).ops.length, 4, 'summary, flat table, library and active id commit together')
   const stored = () => remote.scope.getSnapshot().value
   assert.equal(stored().scenarioRoutingActivePreset, 'backup')
   assert.deepEqual(plain(stored().scenarioRoutingEntries), plain(backup.entries))
-  assert.deepEqual(plain(stored().workerFallbackRoutes), plain(backup.defaultFallbackRoutes))
   assert.equal(stored().scenarioRoutingEnabled, true)
   assert.equal(stored().enabled, undefined, 'switching presets never toggles dispatch')
   assert.equal(quick().props.value, 'backup')
@@ -6906,22 +6832,6 @@ test('the routing workbench offers an explicit preset toolbar without squeezing 
   const toolbar = () => all().find((node) => node.props?.['data-section'] === 'scenario-routing-presets')
   const byField = (field) => all().find((node) => node.props?.['data-field'] === field)
   const byAction = (action) => all().find((node) => node.props?.['data-action'] === action)
-  const sectionRouting = () => nodes(panel.picker.view.tree).find((node) => node.type === T.ScenarioRoutingSection).props.routing
-  assert.deepEqual(plain(sectionRouting().defaultFallbackRoutes), plain(backup.defaultFallbackRoutes))
-  // The workbench's default-fallback editor edits the active preset's model list.
-  modal.defaults().props.onClick()
-  const beforeFallbackEdit = remote.scope.calls.length
-  await all().find((node) => node.props?.label === dictionaries.zh['fallback.add']).props.onChange({ provider: 'provider', model: 'backup-third' })
-  assert.equal(remote.scope.calls.length, beforeFallbackEdit + 1)
-  const backupDefaults = [{ provider: 'provider', model: 'backup-default' }, { provider: 'provider', model: 'backup-third' }]
-  assert.deepEqual(plain(stored().workerFallbackRoutes), backupDefaults)
-  assert.deepEqual(plain(stored().scenarioRoutingPresets.find(({ id }) => id === 'backup').defaultFallbackRoutes), backupDefaults)
-  assert.deepEqual(plain(stored().scenarioRoutingPresets.find(({ id }) => id === 'daily').defaultFallbackRoutes),
-    plain(daily.defaultFallbackRoutes), 'editing backup default models leaves the inactive daily preset alone')
-  const lastFallbackOps = remote.scope.calls.at(-1).ops
-  assert.equal(lastFallbackOps.find((op) => op.path[0] === 'workerFallbackRoutes').value.length, 2)
-  assert.ok(lastFallbackOps.some((op) => op.path[0] === 'scenarioRoutingPresets'))
-  assert.ok(lastFallbackOps.some((op) => op.path[0] === 'scenarioRoutingActivePreset'))
   assert.ok(toolbar(), 'the preset controls have their own horizontal toolbar')
   assert.ok(toolbar().props.style.flex === 'none' && toolbar().props.style.flexWrap === 'wrap')
   assert.equal(all().some((node) => node.props?.['data-list'] === 'scenario-routing-items' &&
@@ -7002,13 +6912,6 @@ test('a rejected preset save keeps confirmed preset active and reports the workb
   const status = modal.all().find((node) => node.props?.['data-save-status'] !== undefined)
   assert.equal(status.props['data-save-status'], 'error')
   assert.equal(status.kids[0], '未保存')
-  // A failed default-fallback edit also restores the confirmed model list instead
-  // of leaving an optimistic chain that was never persisted for the active preset.
-  modal.defaults().props.onClick()
-  await modal.all().find((node) => node.props?.label === dictionaries.zh['fallback.add']).props.onChange({ provider: 'provider', model: 'unconfirmed' })
-  assert.deepEqual(plain(routing().defaultFallbackRoutes), [])
-  assert.deepEqual(plain(routing().profiles[0].defaultFallbackRoutes), [])
-  assert.equal(routing().problem, 'disk refused')
 })
 
 test('a rejected session dispatch toggle keeps the confirmed value and reports beside its switch', async (test) => {
