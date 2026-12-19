@@ -10,6 +10,7 @@ import {
   materializeScenarioRoutingEntries,
   normalizeScenarioRoutingPresets,
   parseScenarioRoutingPresets,
+  resolveDefaultFallbackRoutes,
   resolveScenarioRoutingEntries,
   sanitizeScenarioRoutingPresets,
 } from '../lib/workspace-model-routing.js'
@@ -67,6 +68,7 @@ test('v2 per-entry switches and fallback chains survive normalization and preset
   const [normalized] = normalizeScenarioRoutingPresets([raw], false)
   assert.deepEqual(normalized, {
     id: 'rich', name: '备用',
+    defaultFallbackRoutes: [],
     entries: [
       {
         scenario: 'Review', provider: 'p', model: 'm', reasoningEffort: 'HIGH', agentPreset: 'worker-ptc',
@@ -228,8 +230,8 @@ test('partial named-routing overrides inherit their sibling fields while a legac
   assert.equal(selected.error, undefined)
   assert.equal(selected.config.scenarioRoutingActivePreset, 'backup')
   assert.deepEqual(selected.config.scenarioRoutingPresets, [
-    { ...daily, entries: [enabled(route('daily-model'))] },
-    { ...backup, entries: [enabled(route('backup-model'))] },
+    { ...daily, entries: [enabled(route('daily-model'))], defaultFallbackRoutes: [] },
+    { ...backup, entries: [enabled(route('backup-model'))], defaultFallbackRoutes: [] },
   ])
   assert.deepEqual(selected.config.scenarioRoutingEntries, [enabled(route('backup-model'))])
   assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config, { scenarioRoutingActivePreset: 'backup' })
@@ -274,6 +276,9 @@ test('invalid named preset payloads are rejected without changing the stored ses
     { scenarioRoutingPresets: [preset('a', 'A', 'm'), preset('a', 'B', 'n')] },
     { scenarioRoutingPresets: [{ id: 'missing-entries', name: 'Broken' }] },
     { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), entries: [{ ...route('m'), enabled: 'yes' }] }] },
+    { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), defaultFallbackRoutes: null }] },
+    { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), defaultFallbackRoutes: [{ provider: 'p' }] }] },
+    { scenarioRoutingPresets: [{ ...preset('x', 'X', 'm'), defaultFallbackRoutes: Array(17).fill({ provider: 'p', model: 'm' }) }] },
   ]) {
     const result = await controller.setConfig('A', bad, before.revision)
     assert.equal(result.error.code, 'INVALID_ARGUMENT')
@@ -373,4 +378,138 @@ test('the dispatch Remote descriptor is strict and exposed beside the other sess
   assert.equal(parseEnabled(true), true)
   assert.equal(parseEnabled(false), false)
   for (const invalid of [1, 'true', null, undefined, {}]) assert.throws(() => parseEnabled(invalid), TypeError)
+})
+
+test('each preset validates its own default fallback models and legacy presets inherit the scope chain once', () => {
+  const flat = [{ provider: 'flat', model: 'flat-fallback' }]
+  const rich = { id: ' rich ', name: ' 应急 ', entries: [route('m')], defaultFallbackRoutes: [
+    { provider: ' backup ', model: ' first ', reasoningEffort: ' low ' },
+    { provider: 'backup', model: 'second', reasoningEffort: 'OFF' },
+  ] }
+  assert.deepEqual(parseScenarioRoutingPresets([rich]), [{
+    id: 'rich', name: '应急', entries: [route('m')],
+    defaultFallbackRoutes: [{ provider: 'backup', model: 'first', reasoningEffort: 'low' }, { provider: 'backup', model: 'second' }],
+  }])
+  // The field is optional for stored data written by earlier forks.
+  assert.deepEqual(parseScenarioRoutingPresets([preset('old', '旧预设', 'm')]), [preset('old', '旧预设', 'm')])
+  for (const bad of [
+    { ...preset('bad', 'Bad', 'm'), defaultFallbackRoutes: {} },
+    { ...preset('bad', 'Bad', 'm'), defaultFallbackRoutes: null },
+    { ...preset('bad', 'Bad', 'm'), defaultFallbackRoutes: [{ provider: 'p' }] },
+    { ...preset('bad', 'Bad', 'm'), defaultFallbackRoutes: Array.from({ length: 17 }, () => flat[0]) },
+    { ...preset('bad', 'Bad', 'm'), defaultFallbackModels: flat },
+  ]) assert.throws(() => parseScenarioRoutingPresets([bad]), TypeError)
+
+  const raw = [
+    preset('legacy', '旧预设', 'm'),
+    { ...preset('explicit-none', '明确不回退', 'm'), defaultFallbackRoutes: [] },
+    { ...preset('own', '独立回退', 'm'), defaultFallbackRoutes: [{ provider: 'own', model: 'first' }] },
+  ]
+  const normalized = normalizeScenarioRoutingPresets(raw, true, flat)
+  assert.deepEqual(normalized.map(({ id, defaultFallbackRoutes }) => [id, defaultFallbackRoutes]), [
+    ['legacy', flat],
+    ['explicit-none', []],
+    ['own', [{ provider: 'own', model: 'first' }]],
+  ])
+  assert.equal(Object.hasOwn(raw[0], 'defaultFallbackRoutes'), false, 'normalization never mutates stored input')
+  assert.deepEqual(resolveDefaultFallbackRoutes(flat, [preset('legacy', '旧', 'm')], 'legacy'), flat)
+  assert.deepEqual(resolveDefaultFallbackRoutes(flat, normalized, 'legacy'), flat)
+  assert.deepEqual(resolveDefaultFallbackRoutes(flat, normalized, 'explicit-none'), [])
+  assert.deepEqual(resolveDefaultFallbackRoutes(flat, normalized, 'own'), [{ provider: 'own', model: 'first' }])
+  assert.deepEqual(resolveDefaultFallbackRoutes(flat, normalized, 'missing'), flat)
+  normalized[0].defaultFallbackRoutes[0].model = 'mutated'
+  assert.equal(flat[0].model, 'flat-fallback', 'normalized preset chains are independent copies')
+  assert.equal(normalized[1].defaultFallbackRoutes.length, 0)
+  // The active preset changes only the model chain, never the shared policy switches.
+  const config = createSessionTools({ globalConfigFor: () => ({
+    workerFallbackEnabled: true, workerFallbackMode: 'auto', workerFallbackRoutes: flat,
+    scenarioRoutingPresets: normalized, scenarioRoutingActivePreset: 'own',
+  }) }).resolveSessionConfig('A')
+  assert.deepEqual(config.workerFallbackRoutes, [{ provider: 'own', model: 'first' }])
+  assert.equal(config.workerFallbackEnabled, true)
+  assert.equal(config.workerFallbackMode, 'auto')
+})
+
+test('the active preset supplies default fallback models globally, per session, and across clear', async (t) => {
+  const facility = memoryFacility()
+  const flat = [{ provider: 'flat', model: 'flat-first' }]
+  const daily = preset('daily', '日常', 'daily-model') // pre-fork.2 shape: inherits the scope chain
+  const backup = {
+    ...preset('backup', '备用', 'backup-model'),
+    defaultFallbackRoutes: [
+      { provider: 'backup', model: 'first' },
+      { provider: 'backup', model: 'second', reasoningEffort: 'high' },
+    ],
+  }
+  const explicitNone = { ...preset('none', '不回退', 'own-model'), defaultFallbackRoutes: [] }
+  const library = [daily, backup, explicitNone]
+  let global = {
+    workerFallbackEnabled: true, workerFallbackMode: 'auto', workerFallbackRoutes: flat,
+    scenarioRoutingEnabled: true, scenarioRoutingEntries: [route('global-flat')],
+    scenarioRoutingPresets: library, scenarioRoutingActivePreset: 'daily',
+  }
+  const controller = createSessionTools({ facility, globalConfigFor: () => global })
+  t.after(() => controller.close())
+
+  // A raw old preset inherits the current flat chain; changing that chain is visible
+  // until the preset is saved with an explicit list.
+  let config = controller.resolveSessionConfig('A')
+  assert.deepEqual(config.workerFallbackRoutes, flat)
+  assert.equal(config.workerFallbackEnabled, true)
+  assert.equal(config.workerFallbackMode, 'auto')
+  global = { ...global, workerFallbackRoutes: [{ provider: 'flat', model: 'flat-second' }] }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerFallbackRoutes,
+    [{ provider: 'flat', model: 'flat-second' }])
+  global = { ...global, scenarioRoutingActivePreset: 'backup' }
+  config = controller.resolveSessionConfig('A')
+  assert.deepEqual(config.workerFallbackRoutes, backup.defaultFallbackRoutes)
+  assert.equal(config.workerFallbackEnabled, true, 'preset switching keeps the shared fallback switch')
+  assert.equal(config.workerFallbackMode, 'auto')
+  global = { ...global, scenarioRoutingActivePreset: 'none' }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerFallbackRoutes, [])
+  global = { ...global, scenarioRoutingActivePreset: 'unknown' }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerFallbackRoutes, [{ provider: 'flat', model: 'flat-second' }])
+  global = { ...global, scenarioRoutingActivePreset: 'backup', workerFallbackRoutes: flat }
+
+  // A complete session snapshot freezes both the library and its active fallback list.
+  let before = await controller.get('A')
+  const saved = await controller.setConfig('A', {
+    workerFallbackRoutes: backup.defaultFallbackRoutes,
+    scenarioRoutingEnabled: true, scenarioRoutingEntries: backup.entries,
+    scenarioRoutingPresets: library, scenarioRoutingActivePreset: 'backup',
+  }, before.revision)
+  assert.equal(saved.error, undefined)
+  assert.deepEqual(saved.config.workerFallbackRoutes, backup.defaultFallbackRoutes)
+  assert.deepEqual(saved.config.scenarioRoutingEntries, [enabled(route('backup-model'))])
+  assert.equal(saved.config.workerFallbackEnabled, true)
+  assert.equal(saved.config.workerFallbackMode, 'auto')
+  assert.deepEqual(facility.rows.get(encodeRecordKey('A')).config.workerFallbackRoutes, backup.defaultFallbackRoutes)
+  assert.deepEqual(controller.resolveSessionConfig('B').workerFallbackRoutes, backup.defaultFallbackRoutes)
+
+  // Editing the global chain/library does not change the frozen session.
+  global = { ...global, workerFallbackRoutes: [{ provider: 'flat', model: 'changed' }],
+    scenarioRoutingPresets: [daily, { ...backup, defaultFallbackRoutes: [{ provider: 'other', model: 'other' }] }, explicitNone],
+    scenarioRoutingActivePreset: 'backup' }
+  assert.deepEqual(controller.resolveSessionConfig('A').workerFallbackRoutes, backup.defaultFallbackRoutes)
+  assert.deepEqual(controller.resolveSessionConfig('B').workerFallbackRoutes, [{ provider: 'other', model: 'other' }])
+
+  // A session-only active id patch inherits the live library and picks its fallback list.
+  before = await controller.get('C')
+  const selected = await controller.setConfig('C', { scenarioRoutingActivePreset: 'backup' }, before.revision)
+  assert.equal(selected.error, undefined)
+  assert.deepEqual(selected.config.workerFallbackRoutes, [{ provider: 'other', model: 'other' }])
+  assert.deepEqual(facility.rows.get(encodeRecordKey('C')).config, { scenarioRoutingActivePreset: 'backup' })
+
+  // Switching the session to "no default fallback" updates the routing table and
+  // fallback list in the same revision; clearing restores the latest global preset.
+  const switched = await controller.setConfig('A', {
+    workerFallbackRoutes: [], scenarioRoutingEntries: explicitNone.entries,
+    scenarioRoutingPresets: library, scenarioRoutingActivePreset: 'none',
+  }, saved.revision)
+  assert.equal(switched.error, undefined)
+  assert.deepEqual(switched.config.workerFallbackRoutes, [])
+  assert.deepEqual(switched.config.scenarioRoutingEntries, [enabled(route('own-model'))])
+  const cleared = await controller.clear('A', switched.revision)
+  assert.deepEqual(cleared.config.workerFallbackRoutes, [{ provider: 'other', model: 'other' }])
+  assert.equal(cleared.config.scenarioRoutingActivePreset, 'backup')
 })

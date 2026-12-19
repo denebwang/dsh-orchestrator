@@ -7,7 +7,7 @@ const manifest = JSON.parse(await readFile(new URL('../package.json', import.met
 const hostRange = '>=0.3.0-rc.1 <0.4.0-0'
 
 test('the manifest is the 2.0.0 fork release line for DSH 0.3.0-rc.1 and later', () => {
-  assert.equal(manifest.version, '2.0.0-fork.1')
+  assert.equal(manifest.version, '2.0.0-fork.2')
   assert.equal(manifest.engines.dsh, hostRange)
 })
 
