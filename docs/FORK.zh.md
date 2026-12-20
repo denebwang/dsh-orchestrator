@@ -1,8 +1,10 @@
-# dsh-orchestrator Fork 说明（上游 v2.0.0）
+# dsh-orchestrator Fork 说明（上游 v2.0.1）
 
-本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.0`（tag `v2.0.0`，提交 `34f9bb6`）的个人功能 Fork，基于上游主线 `59da2bd` 适配，包版本 `2.0.0-fork.3`。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
+本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.1`（tag `v2.0.1`，提交 `7b7ed15`）的个人功能 Fork，合并上游 v2.0.1 的 CUA 私有绑定白名单修复，包版本 `2.0.1-fork.1`。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
 
 上游 v2 的逐行情形开关、备用路由、重试/回退、Worktree 复用与释放、原生会话状态等核心执行逻辑全部保留。Fork 只维护两类本地功能：**命名路由预设**和**按会话手动开启的调度模式**。
+
+`2.0.1-fork.1` 还包含默认子代理路线优先级修复：DSH 官方默认模型非空时，不能再被过期的旧 `workerProvider` / `workerModel` 遮蔽；旧预设继承当前作用域路线时也遵循这个优先级。显式保存的预设 `workerRoute` 与显式会话路线仍优先。客户端保存官方默认模型时同时清除过期的旧 provider/model 字段，只保留插件管理的思考强度。
 
 ## 设计调整：只重做界面，不重做持久化
 

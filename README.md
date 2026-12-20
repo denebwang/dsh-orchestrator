@@ -28,7 +28,7 @@
 
 **dsh-orchestrator** lets several models work together in one DeepSeek Harness (DSH) session. The **main agent** breaks down the request and reviews the results. **Subagents** work in parallel in separate directories, so the main agent can merge one change and send another back for revision.
 
-> **Personal fork `2.0.0-fork.3`**: on upstream v2.0.0 this retains named routing presets (adapted to v2 row switches and fallback chains, now each carrying its own default subagent model route, with a compact summary selector and a horizontal workbench toolbar) and **dispatch mode explicitly enabled per conversation** (off by default; the legacy global `enabled` no longer applies). See [Fork notes](docs/FORK.md).
+> **Personal fork `2.0.1-fork.1`**: on upstream v2.0.1 this retains named routing presets (adapted to v2 row switches and fallback chains, now each carrying its own default subagent model route, with a compact summary selector and a horizontal workbench toolbar) and **dispatch mode explicitly enabled per conversation** (off by default; the legacy global `enabled` no longer applies). See [Fork notes](docs/FORK.md).
 
 ---
 
@@ -159,14 +159,14 @@ Each batch supports up to 64 items and 8 stages. Concurrency defaults to 3 and c
 </div>
 
 > [!IMPORTANT]
-> **Plugin v2.0.0 does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
+> **Plugin v2.0.1 does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
 
 <details>
 <summary>View plugin and DSH version compatibility</summary>
 
 | Plugin | DSH range |
 | --- | --- |
-| v2.0.0 | `>=0.3.0-rc.1 <0.4.0-0` |
+| v2.0.0–v2.0.1 | `>=0.3.0-rc.1 <0.4.0-0` |
 | v1.2.1–v1.2.3 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `>=0.3.0-0 <0.4.0-0` |
 | v1.1.5–v1.2.0 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `0.3.0-alpha.1` |
 | v1.0.0–v1.1.4 | `>=0.2.2-rc.2 <0.2.3-0` |

@@ -1,8 +1,10 @@
-# dsh-orchestrator feature fork (upstream v2.0.0)
+# dsh-orchestrator feature fork (upstream v2.0.1)
 
-This repository is a personal feature fork of [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.0` (tag `v2.0.0`, commit `34f9bb6`), adapted on top of upstream main `59da2bd`. Its package version is `2.0.0-fork.3`. It keeps the package name `@sshirkit/dsh-orchestrator` so it can replace the plugin installed in a personal DSH profile. It is not an official upstream release and is not published to npm.
+This repository is a personal feature fork of [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.1` (tag `v2.0.1`, commit `7b7ed15`). It merges upstream v2.0.1's CUA private-binding whitelist fix and its package version is `2.0.1-fork.1`. It keeps the package name `@sshirkit/dsh-orchestrator` so it can replace the plugin installed in a personal DSH profile. It is not an official upstream release and is not published to npm.
 
 All v2 core behavior is retained: per-row scenario switches, fallback routes, retry/recovery, worktree reuse and release, native session status, and the modular persistence model. The fork maintains only two local additions: **named routing presets** and **manually enabled, per-session dispatch mode**.
+
+`2.0.1-fork.1` also includes the default subagent route precedence fix: a non-empty official DSH default model can no longer be shadowed by stale legacy `workerProvider` / `workerModel` values, including when a legacy preset inherits its scope's current route. An explicitly saved preset `workerRoute` and an explicit session route still win. Saving the official default model in the client now also clears the stale legacy provider/model fields while preserving only the plugin-managed reasoning effort.
 
 ## Design adjustment: redesign the UI, not the persistence model
 
