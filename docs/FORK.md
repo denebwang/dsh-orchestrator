@@ -1,6 +1,6 @@
-# dsh-orchestrator feature fork (upstream v2.0.1)
+# dsh-orchestrator feature fork (upstream v2.0.4)
 
-This repository is a personal feature fork of [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.1` (tag `v2.0.1`, commit `7b7ed15`). It merges upstream v2.0.1's CUA private-binding whitelist fix and its package version is `2.0.1-fork.1`. It keeps the package name `@sshirkit/dsh-orchestrator` so it can replace the plugin installed in a personal DSH profile. It is not an official upstream release and is not published to npm.
+This repository is a personal feature fork of [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.4` (tag `v2.0.4`, commit `f62a485`). Its package version is `2.0.4-fork.1`, targeting DSH `>=0.3.0-rc.1 <0.4.0-0`. It incorporates upstream v2.0.2–v2.0.4 changes (background `orchestrate` jobs with paged `result`/`cancel`, `worktree_manage(inspect)`, dynamic scenario routing context, modular `src/client/` + `scripts/build-client.mjs` build pipeline, `useConfigDraft` staging and the v2.0.4 session-only save-hook hotfix). It keeps the package name `@sshirkit/dsh-orchestrator` so it can replace the plugin installed in a personal DSH profile. It is not an official upstream release and is not published to npm.
 
 All v2 core behavior is retained: per-row scenario switches, fallback routes, retry/recovery, worktree reuse and release, native session status, and the modular persistence model. The fork maintains only two local additions: **named routing presets** and **manually enabled, per-session dispatch mode**.
 

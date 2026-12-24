@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { createDelegateTool } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
+import { createBatchResults } from '../lib/batch-results.js'
 import { SESSION_TOOLS_NAMESPACE, setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 
 // Load the real plugin assembly without requiring the desktop host packages.
@@ -112,7 +113,7 @@ test('the root Team mode controls shared-goal guidance live without changing nat
   const base = description('delegate')
   assert.doesNotMatch(base, GUIDE)
   assert.match(description('delegate', root), GUIDE)
-  assert.match(description('delegate', root), /仍由 delegate \/ orchestrate 派发并管理写租约/)
+  assert.match(description('delegate', root), /任务板仅供对齐，不替代派发或写租约/)
   assert.doesNotMatch(description('orchestrate', root), GUIDE)
   assert.doesNotMatch(description('delegate', other), GUIDE)
   enabled.delete(root.id)
@@ -132,8 +133,9 @@ test('each scoped brief follows the worktree tool, read-only option and Team gui
       const single = description('delegate', root)
       const batch = description('orchestrate', root)
       assert.equal(single.includes('须用 worktree_manage 评审'), worktree)
-      assert.equal(batch.includes('由 worktree_manage 评审'), worktree)
-      assert.equal(single.includes('只读调研或检索'), !readOnly)
+      assert.doesNotMatch(batch, /worktree_manage|readOnlyEnabled|主代理/)
+      assert.equal(single.includes('readOnlyEnabled'), !readOnly)
+      assert.equal(single.includes('显式传 readOnly: true'), readOnly)
       assert.match(single, /本轮工具表限定主代理可调用范围，监管限制优先/)
       assert.match(single, GUIDE)
       assert.doesNotMatch(batch, GUIDE)
@@ -203,7 +205,7 @@ function dispatchers() {
   const exec = { agent: { id: 'root' }, signal: new AbortController().signal }
   const route = { provider: 'test', model: 'test', readOnly: true }
   const delegate = createDelegateTool(dependencies)
-  const orchestrate = createOrchestrateTool(dependencies)
+  const orchestrate = createOrchestrateTool({ ...dependencies, results: createBatchResults() })
   return {
     launches,
     delegate: (args) => delegate.execute({ ...route, description: '单个任务', prompt: '完整委派说明', ...args }, exec),

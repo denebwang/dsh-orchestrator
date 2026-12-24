@@ -3,6 +3,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { buildActivation, createDelegateTool } from '../lib/delegate.js'
 import { createOrchestrateTool } from '../lib/orchestrate.js'
+import { createBatchResults } from '../lib/batch-results.js'
 import { buildSpawnActivation } from '../lib/worker.js'
 import { createWriteLeases } from '../lib/write-lease.js'
 
@@ -43,11 +44,7 @@ function fixture(options = {}) {
   }
   if (options.noGetProvider) delete subagents.getProvider
   if (options.getProvider) subagents.getProvider = options.getProvider
-  const config = {
-    workerProvider: 'configured-provider', workerModel: 'configured-model',
-    workerReasoningEffort: 'high', readOnlyEnabled: true,
-    ...options.config,
-  }
+  const config = { workerReasoningEffort: 'high', readOnlyEnabled: true, ...options.config }
   const persistence = {
     async beforeLaunch(write) {
       events.push('persist-launch')
@@ -268,7 +265,7 @@ test('scoped and legacy descriptions use the live strict inheritance boolean', (
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: false }), /子代理看不到本会话/)
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: true }), /写入权限与执行 cwd 由本次任务给定/)
     assert.match(h.tool.describeFor(['delegate'], { delegateInheritContextEnabled: 'true' }), /子代理看不到本会话/)
-    assert.match(h.tool.parameters.prompt.description, /完整任务说明.*本轮新信息.*执行 cwd/)
+    assert.match(h.tool.parameters.prompt.description, /完整任务说明.*本轮新信息.*允许修改的文件/)
   }
 })
 
@@ -278,8 +275,9 @@ test('the spawn builder and orchestrate remain on spawn when delegate inheritanc
   const specs = []
   const tool = createOrchestrateTool({
     defineTool: (definition) => definition,
-    config: { workerProvider: 'model-provider', workerModel: 'model', delegateInheritContextEnabled: true },
+    config: { delegateInheritContextEnabled: true },
     leases: createWriteLeases(),
+    results: createBatchResults(),
     subagents: {
       resolveMaxDepth: () => 1,
       getProvider() { assert.fail('orchestrate must not inspect the fork provider') },

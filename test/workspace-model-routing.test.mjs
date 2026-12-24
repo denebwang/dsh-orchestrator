@@ -16,7 +16,6 @@ import {
   formatWorkspaceModelFile,
   formatWorkspaceRoutingPrompt,
   isScenarioEntryEnabled,
-  migrateLegacyScenarioSwitch,
   parseFallbackRoute,
   parseFallbackRoutes,
   parseScenarioRoutingEntries,
@@ -121,7 +120,7 @@ test('提示词列出适用参数、用户优先级和默认路由', () => {
   assert.equal(formatWorkspaceRoutingPrompt({ ...config, enabled: false }), '')
   assert.equal(formatWorkspaceRoutingPrompt({ ...config, entries: [] }), '')
   const prompt = formatWorkspaceRoutingPrompt(config)
-  assert.match(prompt, /调用 delegate 或 orchestrate 前/)
+  assert.match(prompt, /主代理按情形表.*各 stage.*主动换模同理/)
   assert.match(prompt, /当前用户消息显式指定的模型优先/)
   assert.match(prompt, /无匹配场景时，省略路由参数/)
   assert.match(prompt, /代码审查 \| `provider-a` \| `model-a` \| `high`/)
@@ -176,7 +175,7 @@ test('自定义情形提示词按精确开关注入并复用工作区表格的�
   ]) assert.equal(formatScenarioRoutingPrompt(state), '')
   assert.equal(formatScenarioRoutingPrompt(config), [
     '子代理自定义情形模型指定（dsh-orchestrator）', '',
-    '调用 delegate 或 orchestrate 前，根据当前任务判断适用场景，显式填入对应的 provider 和 model。表中列出 reasoning_effort 时一并填入。',
+    '主代理按情形表为 delegate、orchestrate 和各 stage 选择 provider 和 model。主动换模同理。表中列出 reasoning_effort 时一并填入。',
     '当前用户消息显式指定的模型优先于本表。无匹配场景时，省略路由参数，使用默认子代理配置。', '',
     '| 使用场景 | provider | model | reasoning_effort |',
     '| --- | --- | --- | --- |',
@@ -446,20 +445,22 @@ test('插件从跨工作区全局配置及会话覆盖注入情形表，忽略�
   const base = contexts.get('orchestrator:root-dispatch-rule')
   assert.equal(routing.order, 12)
   assert.equal(routing.interpolate, false)
-  assert.equal(base.text({ agent: root }), '', '派发工具已声明')
+  const shared = base.text({ agent: root })
+  assert.match(shared, /情形路由表.*provider\/model 成对/)
   const ptc = { agent: root, declarations: [{ name: 'run_code' }] }
-  assert.match(base.text({ agent: root, toolStep: ptc }), /面板子代理情形路由表/)
-  assert.equal(base.text({ agent: root, toolStep: { ...ptc, agent: other } }), '', '不借用其他代理的步骤')
+  assert.equal(base.text({ agent: root, toolStep: ptc }), shared)
+  assert.equal(base.text({ agent: root, toolStep: { ...ptc, agent: other } }), shared, '不借用其他代理的步骤')
+  assert.equal(base.text({ agent: child, toolStep: ptc }), '', '子代理不接收根规则')
   assert.equal(routing.text({ agent: root }), '', '关闭情形开关时不读取旧工作区文件')
   options.scenarioRoutingEnabled = true
   assert.match(routing.text({ agent: root }), /代码审查 \| `provider-a` \| `model-a`/)
   assert.equal(routing.text({ agent: root }), routing.text({ agent: other }))
   toolNames = []
-  assert.match(base.text({ agent: root }), /面板子代理情形路由表/)
+  assert.equal(base.text({ agent: root }), shared)
   const native = { agent: root, declarations: [{ name: 'delegate' }] }
-  assert.equal(base.text({ agent: root, toolStep: native }), '', '优先使用步骤快照而非变更后的注册表')
+  assert.equal(base.text({ agent: root, toolStep: native }), shared, '步骤快照不重复或撤销共享规则')
   ctx.tools.getAll = (scope) => scope === root ? native.declarations : []
-  assert.equal(base.text({ agent: root }), '', '没有步骤快照时读取新版根工具')
+  assert.equal(base.text({ agent: root }), shared, '没有步骤快照时规则仍稳定')
   assert.equal(routing.text({ agent: child }), '')
   assert.equal(routing.text({}), '')
 
@@ -542,7 +543,7 @@ test('scenario routing parses optional agentPreset and conditionally renders the
   assert.equal(withPreset, [
     '子代理自定义情形模型指定（dsh-orchestrator）',
     '',
-    '调用 delegate 或 orchestrate 前，根据当前任务判断适用场景，显式填入对应的 provider 和 model。表中列出 reasoning_effort 时一并填入。表中列出 agent_preset 时一并填入 delegate 或 orchestrate 的 agent_preset 参数。',
+    '主代理按情形表为 delegate、orchestrate 和各 stage 选择 provider 和 model。主动换模同理。表中列出 reasoning_effort 时一并填入。表中列出 agent_preset 时一并填入对应层的 agent_preset 参数。',
     '当前用户消息显式指定的模型优先于本表。无匹配场景时，省略路由参数，使用默认子代理配置。',
     '',
     '| 使用场景 | provider | model | reasoning_effort | agent_preset |',
@@ -706,33 +707,6 @@ test('单条路由的可选 enabled/fallbackRoutes 仅在显式提供时出现�
 })
 
 function sixteenOrMore() { return Array.from({ length: 17 }, () => ({ provider: 'p', model: 'm' })) }
-
-test('migrateLegacyScenarioSwitch 无损迁移旧总开关，不修改输入也不丢条目', () => {
-  const routes = [{ provider: 'p2', model: 'm2' }]
-  const entries = [
-    { ...entry },
-    { ...entry, scenario: '保留启用', enabled: true },
-    { ...entry, scenario: '保留禁用', enabled: false },
-    { scenario: '带链', provider: 'p', model: 'm', agentPreset: 'preset', fallbackRoutes: routes },
-  ]
-  const migrated = migrateLegacyScenarioSwitch(entries, false)
-  assert.equal(migrated.length, entries.length)
-  assert.deepEqual(migrated.map((row) => row.scenario), entries.map((row) => row.scenario))
-  assert.deepEqual(migrated[0], { ...entry, enabled: false })
-  assert.equal(migrated[1].enabled, true)
-  assert.equal(migrated[2].enabled, false)
-  assert.deepEqual(migrated[3], { ...entries[3], enabled: false })
-  for (let i = 0; i < entries.length; i += 1) assert.notEqual(migrated[i], entries[i])
-  assert.equal(Object.hasOwn(entries[0], 'enabled'), false)
-  assert.equal(Object.hasOwn(entries[3], 'enabled'), false)
-  migrated[0].scenario = 'changed'
-  assert.equal(entries[0].scenario, entry.scenario)
-  const enabled = migrateLegacyScenarioSwitch(entries, true)
-  assert.deepEqual(enabled[0], entry)
-  assert.equal(Object.hasOwn(enabled[0], 'enabled'), false)
-  assert.deepEqual(enabled[3], entries[3])
-  for (let i = 0; i < entries.length; i += 1) assert.notEqual(enabled[i], entries[i])
-})
 
 test('isScenarioEntryEnabled 显式单条开关优先于总开关', () => {
   assert.equal(isScenarioEntryEnabled({ enabled: true }, false), true)
