@@ -1,6 +1,6 @@
 {
   "name": "@sshirkit/dsh-orchestrator",
-  "version": "2.0.4-fork.2",
+  "version": "2.1.2-fork.1",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
@@ -11,10 +11,13 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./digest": "./lib/digest-plugin.js",
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "locale",
     "cordis.patch.yml",
     "README.md",
     "README.zh.md",
@@ -28,10 +31,14 @@
     },
     "client": {
       "platform": "web",
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives/client"
+      ],
       "inject": [
         "@deepseek-ai/dsh-api-remotes",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-settings"
@@ -40,8 +47,8 @@
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": ">=3.20.0-alpha.1 <4.0.0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0"
+    "@deepseek-ai/dsh-tools": ">=0.4.0-alpha.1 <0.5.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.4.0-alpha.1 <0.5.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
@@ -50,13 +57,15 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+    "dsh": ">=0.4.0-alpha.1 <0.5.0-0"
   },
   "main": "lib/index.js",
   "scripts": {
     "build:client": "node scripts/build-client.mjs",
     "check:client": "node scripts/build-client.mjs --check",
-    "test": "node --test"
+    "test": "node scripts/run-tests.mjs",
+    "test:fast": "node scripts/run-tests.mjs --fast",
+    "test:client": "node scripts/run-tests.mjs --client"
   },
   "keywords": [
     "dsh",

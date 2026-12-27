@@ -369,7 +369,7 @@ test('the dispatch Remote descriptor is strict and exposed beside the other sess
   const descriptors = createSessionToolsDescriptors()
   assert.deepEqual(descriptors.map(({ method }) => method), [
     'get', 'set', 'setConfig', 'setDispatch', 'clear', 'getWorkspaceRouting', 'setWorkspaceRouting',
-    'getToolCatalog', 'getSessionGovernance',
+    'getToolCatalog', 'getSessionGovernance', 'setClientLocale',
   ])
   const descriptor = descriptors.find(({ method }) => method === 'setDispatch')
   assert.deepEqual(descriptor.parameters.map(({ name }) => name), ['sessionId', 'enabled', 'expectedRevision'])

@@ -31,7 +31,7 @@ function CacheResults({ t }) {
 
 function MoreSettingsPanel({
   anchor, overlayRef, dialogRef, onClose, config, editable, saveField, problem,
-  onValidityChange, onResetField, t, behavior = false,
+  onValidityChange, onResetField, t, behavior = false, onOpenDigest,
 }) {
   const title = t(behavior ? 'behavior.title' : 'more.title')
   const panel = behavior ? 'subagent-behavior' : 'more-settings'
@@ -90,7 +90,11 @@ function MoreSettingsPanel({
         onValidityChange: (message) => onValidityChange?.('superviseMaxNoticesPerChild', message) }) : null,
       moreFields.filter(([field]) => behaviorFields.has(field) === behavior).map(([field, prefix]) => h(SettingSwitch, {
         key: field,
-        badge: prefix === 'collaboration' ? t('collaboration.badge') : null,
+        badge: prefix === 'collaboration'
+          ? t('collaboration.badge')
+          : prefix === 'immediateConfigApply' && config[field] === true
+            ? t('immediateConfigApply.badge')
+            : null,
         field,
         checked: config[field] === true,
         disabled: !editable,
@@ -98,6 +102,7 @@ function MoreSettingsPanel({
         label: t(`${prefix}.label`),
         hint: t(`${prefix}.hint`),
       })),
+      !behavior ? h(DigestGuide, { t, onOpenDigest, onClose }) : null,
       problem ? h('div', { role: 'alert', style: alertStyle }, problem) : null),
     ),
   ), anchor)
@@ -167,31 +172,14 @@ function useAllowedToolsEditor({ config, pluginValue, catalog, saveTools, stored
   const value = { ...pluginValue, [ALLOW_KEY]: config.allowedTools }
   const names = toolListOf(value, catalog)
   const allowed = allowedSetOf(value, catalog)
-  const teamEnabled = pluginValue?.[ALLOW_AGENT_TEAM_KEY] !== false
   const visible = filterTools(names, query)
   const toggle = (name, on) => {
-    // Preserve latent Team settings when ordinary checkboxes are edited; the
-    // hard Team switch still filters what is shown and what the backend permits.
     const next = new Set(storedBase ? config.allowedTools : allowed)
     if (on) next.add(name)
     else next.delete(name)
     return saveTools([...next])
   }
-  return { query, setQuery, detailMode, names, allowed, teamEnabled, visible, toggle }
-}
-
-/**
- * Disabled state and explanation for one tool row: a read-only panel disables every
- * checkbox, and the backend-owned Team switch additionally greys out Team tools.
- * @param {string} name
- * @param {{ editable: boolean, teamEnabled: boolean, t: (key: string) => string }} options
- */
-function allowedToolRowState(name, { editable, teamEnabled, t }) {
-  const teamDisabled = !teamEnabled && NATIVE_TEAM_TOOLS.includes(name)
-  const hint = teamDisabled
-    ? t('allowed.teamDisabled')
-    : DEFAULT_BLOCKED_NATIVE_TOOLS.includes(name) ? t('allowed.nativeBlocked') : undefined
-  return { disabled: !editable || teamDisabled, hint }
+  return { query, setQuery, detailMode, names, allowed, visible, toggle }
 }
 
 /**
@@ -202,7 +190,7 @@ function allowedToolRowState(name, { editable, teamEnabled, t }) {
  *   t: (key: string) => string }} options
  */
 function renderAllowedToolList({ view, editable, showOrigins, origins, t }) {
-  const { visible, allowed, teamEnabled, toggle } = view
+  const { visible, allowed, toggle } = view
   if (visible.length === 0) {
     return h(
       'div',
@@ -210,8 +198,8 @@ function renderAllowedToolList({ view, editable, showOrigins, origins, t }) {
       t('allowed.empty'),
     )
   }
+  const disabled = !editable
   return visible.map((name) => {
-    const { disabled, hint } = allowedToolRowState(name, { editable, teamEnabled, t })
     return h(
       'label',
       { key: name, style: allowedRowStyle(allowed.has(name)), 'data-tool': name },
@@ -223,7 +211,7 @@ function renderAllowedToolList({ view, editable, showOrigins, origins, t }) {
         style: allowedCheckboxStyle(!disabled),
         onChange: (event) => toggle(name, event.target.checked),
       }),
-      h('span', { style: allowedNameStyle, title: hint === undefined ? name : `${name}: ${hint}` }, name),
+      h('span', { style: allowedNameStyle, title: name }, name),
       showOrigins ? originLabel(origins, name, t) : null,
     )
   })
@@ -784,9 +772,12 @@ function RouteRow({
   )
 }
 /** Render the subagent routes, supervision and tool settings for the active scope. */
-function RoutePicker({ t, scopes, orch, loadCatalog, loadAgentPresets, modelDirectories, sessionId, sessionRemote }) {
+function RoutePicker({
+  t, scopes, orch, loadCatalog, loadAgentPresets, modelDirectories, sessionId, sessionRemote, digest,
+}) {
   const [open, setOpen] = React.useState(false)
   const [moreOpen, setMoreOpen] = React.useState(false)
+  const onOpenDigest = useLiveRead(digest, moreOpen === true)
   const [scenarioModalOpen, setScenarioModalOpen] = React.useState(false)
   const [confirmClearOpen, setConfirmClearOpen] = React.useState(false)
   const [switchError, setSwitchError] = React.useState(null)
@@ -1156,6 +1147,7 @@ function RoutePicker({ t, scopes, orch, loadCatalog, loadAgentPresets, modelDire
           overlayRef: moreOverlay,
           dialogRef: moreDialog,
           onClose: closeMore,
+          onOpenDigest,
           config,
           editable: pluginEditable,
           saveField, onValidityChange: draft.setFieldInvalid, onResetField: draft.resetField,

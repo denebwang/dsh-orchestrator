@@ -26,7 +26,6 @@ const HOST_SURFACE = [
   'ops_edit_file',
   'ops_write_file',
   'subagent',
-  'workflow',
   'delegate',
   'orchestrate',
   DELEGATE_STATUS_TOOL_NAME,
@@ -132,7 +131,7 @@ test('a main agent is offered only the live whitelist, own-scope tools included'
   const names = namesOf(tools.registrations.getAll(mainAgent))
   assert.deepEqual(names, ALLOWED)
   // Everything a `restrict` could never hide is gone as well.
-  for (const name of ['ops_bash', 'ops_edit_file', 'ops_write_file', 'subagent', 'workflow', 'read', 'edit']) {
+  for (const name of ['ops_bash', 'ops_edit_file', 'ops_write_file', 'subagent', 'read', 'edit']) {
     assert.equal(names.includes(name), false, name)
   }
   dispose()
@@ -243,7 +242,7 @@ test('a child loses the plugin pair and keeps the native and scope-local tools',
     const names = namesOf(tools.registrations.getAll(agent))
     assert.equal(names.includes(DELEGATE_TOOL), false)
     assert.equal(names.includes(ORCHESTRATE_TOOL), false)
-    for (const name of ['subagent', 'workflow', 'ops_bash', 'ops_edit_file', 'ops_write_file', 'read', 'edit']) {
+    for (const name of ['subagent', 'ops_bash', 'ops_edit_file', 'ops_write_file', 'read', 'edit']) {
       assert.equal(names.includes(name), true, name + ' on ' + agent.id)
     }
   }
@@ -301,11 +300,11 @@ test('custom deny and shadow lists are honoured', () => {
   installToolSurface({
     tools,
     allowed: ALLOWED,
-    workerDeny: ['workflow'],
+    workerDeny: ['compress'],
     shadow: [['edit', 'ops_edit_file']],
   })
   const names = namesOf(tools.registrations.getAll(childAgent))
-  assert.equal(names.includes('workflow'), false)
+  assert.equal(names.includes('compress'), false)
   assert.equal(names.includes('edit'), false, 'the custom shadow pair applies too')
   assert.equal(names.includes('delegate'), true, 'dispatch-tool defaults are replaced, not merged')
   for (const name of ROOT_ONLY) assert.equal(names.includes(name), false, name + ' is root-only')
@@ -332,7 +331,6 @@ test('context inheritance reaches only delegate descriptions for the current liv
     inlineRootRules: false,
     allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
     enabled: () => enabled,
-    readOnlyEnabled: () => true,
     delegateInheritContextEnabled(scope) {
       reads.push(scope)
       return overrides.get(scope.session.id) ?? global
@@ -352,11 +350,11 @@ test('context inheritance reaches only delegate descriptions for the current liv
   assert.deepEqual(descriptions(a), ['requires complete prompt', 'unchanged orchestrate'])
   assert.deepEqual(reads, [a, b, a])
   assert.deepEqual(calls.delegate.map(({ options }) => options), [false, true, false].map((value) => ({
-    enabled: true, readOnlyEnabled: true, delegateInheritContextEnabled: value,
+    enabled: true, delegateInheritContextEnabled: value,
   })))
   for (const { allowed, options } of calls.orchestrate) {
     assert.deepEqual(allowed, [DELEGATE_TOOL, ORCHESTRATE_TOOL])
-    assert.deepEqual(options, { enabled: true, readOnlyEnabled: true })
+    assert.deepEqual(options, { enabled: true })
   }
   global = false
   overrides.set('A', true)
@@ -386,7 +384,7 @@ test('delegate description options default to false and do not coerce truthy val
       ...(value !== undefined && { delegateInheritContextEnabled: () => value }),
       describeDelegate(allowed, options) {
         assert.deepEqual(options, {
-          enabled: true, readOnlyEnabled: undefined, delegateInheritContextEnabled: value === true,
+          enabled: true, delegateInheritContextEnabled: value === true,
         })
         return 'delegate'
       },
@@ -403,7 +401,7 @@ test('orchestrate-only descriptions never read or receive the delegate inheritan
     allowed: [ORCHESTRATE_TOOL],
     delegateInheritContextEnabled() { assert.fail('orchestrate must not read this setting') },
     describeOrchestrate(allowed, options) {
-      assert.deepEqual(options, { enabled: true, readOnlyEnabled: undefined })
+      assert.deepEqual(options, { enabled: true })
       return 'orchestrate body'
     },
   })
@@ -418,7 +416,6 @@ test('M13-59: tool descriptions never read or render live subagent capacity', ()
   const dispose = installToolSurface({
     tools,
     allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL],
-    readOnlyEnabled: () => true,
     // The old option is deliberately obsolete: passing it must no longer project a reading.
     resolveCapacity(subject) {
       seen.read.push(subject)
@@ -438,8 +435,8 @@ test('M13-59: tool descriptions never read or render live subagent capacity', ()
   assert.equal(orchestrate.name, ORCHESTRATE_TOOL)
   assert.equal(Object.hasOwn(seen.delegate[0], 'capacity'), false)
   assert.equal(Object.hasOwn(seen.orchestrate[0], 'capacity'), false)
-  assert.deepEqual(seen.delegate[0], { enabled: true, readOnlyEnabled: true, delegateInheritContextEnabled: false })
-  assert.deepEqual(seen.orchestrate[0], { enabled: true, readOnlyEnabled: true })
+  assert.deepEqual(seen.delegate[0], { enabled: true, delegateInheritContextEnabled: false })
+  assert.deepEqual(seen.orchestrate[0], { enabled: true })
   assert.match(delegate.description, /^主代理仅规划/)
   assert.match(orchestrate.description, /^orchestrate 主代理仅规划/)
   for (const tool of [delegate, orchestrate]) assert.doesNotMatch(tool.description, /子代理并发|并发上限/)
@@ -562,7 +559,6 @@ test('M13-59: missing, invalid or throwing legacy capacity hooks cannot affect s
     const dispose = installToolSurface({
       tools,
       allowed: [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'edit'],
-      readOnlyEnabled: () => true,
       ...(resolveCapacity !== undefined && {
         resolveCapacity(subject) { reads += 1; return resolveCapacity(subject) },
       }),
@@ -581,8 +577,8 @@ test('M13-59: missing, invalid or throwing legacy capacity hooks cannot affect s
     const orchestrate = list.find(({ name }) => name === ORCHESTRATE_TOOL)
     assert.equal(Object.hasOwn(seen.delegate, 'capacity'), false, label + ' delegate options')
     assert.equal(Object.hasOwn(seen.orchestrate, 'capacity'), false, label + ' orchestrate options')
-    assert.deepEqual(seen.delegate, { enabled: true, readOnlyEnabled: true, delegateInheritContextEnabled: false }, label)
-    assert.deepEqual(seen.orchestrate, { enabled: true, readOnlyEnabled: true }, label)
+    assert.deepEqual(seen.delegate, { enabled: true, delegateInheritContextEnabled: false }, label)
+    assert.deepEqual(seen.orchestrate, { enabled: true }, label)
     assert.doesNotMatch(delegate.description, /子代理并发|并发上限/, label)
     assert.equal(orchestrate.description, 'orchestrate legacy body', label)
     assert.equal(tools.registered(DELEGATE_TOOL, scope)?.name, DELEGATE_TOOL, label + ' registered remains readable')
@@ -600,16 +596,16 @@ test('M13-59: real re-registration and permission changes still invalidate stric
     raw: { [DELEGATE_TOOL]: rawDelegate, [ORCHESTRATE_TOOL]: rawOrchestrate },
   })
   const scope = { id: 'strict-negative-control', options: {}, session: { header: {} } }
-  let readOnly = false
+  const policy = { mainAgentCollaborationEnabled: false, childReusePolicy: 'adaptive' }
   let allowed = [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'read']
   const dispose = installToolSurface({
     tools,
     allowed: () => allowed,
-    readOnlyEnabled: () => readOnly,
+    resolveSessionConfig: () => policy,
     describeDelegate: (list, options) => mainAgentRule(list, options),
     // Match real orchestrate/rule composition: the tool-surface prepends mainAgentRule only
     // when the descriptor omits the main-agent rule and delegate is not visible.
-    describeOrchestrate: () => 'orchestrate static body',
+    describeOrchestrate: (list, options) => 'orchestrate static body' + (options.mainAgentCollaborationEnabled ? ' collaborative' : ' solo'),
   })
   const capture = () => {
     const declared = tools.registrations.getAll(scope)
@@ -632,19 +628,19 @@ test('M13-59: real re-registration and permission changes still invalidate stric
   }
   const first = capture()
   assert.deepEqual(first.declared.map(({ name }) => name), allowed)
-  assert.equal(first.orchestrate.description, 'orchestrate static body')
+  assert.equal(first.orchestrate.description, 'orchestrate static body solo')
   check(first, 'initial')
-  readOnly = true
+  policy.mainAgentCollaborationEnabled = true
   const restricted = capture()
-  assert.notEqual(restricted.delegate, first.delegate, 'the read-only permission rotates delegate')
-  assert.notEqual(restricted.orchestrate, first.orchestrate, 'the read-only permission rotates orchestrate')
+  assert.notEqual(restricted.delegate, first.delegate, 'the collaboration policy rotates delegate')
+  assert.notEqual(restricted.orchestrate, first.orchestrate, 'the collaboration policy rotates orchestrate')
   assert.equal(restricted.delegate.parameters.properties.readOnly !== undefined, true)
   assert.equal(restricted.orchestrate.parameters.properties.readOnly !== undefined, true)
   assert.equal(first.declared.includes(tools.registrations.get(DELEGATE_TOOL, scope)), false)
   assert.equal(first.bindings.get(DELEGATE_TOOL) === restricted.delegate, false)
   assert.equal(restricted.declared.includes(first.orchestrate), false)
   assert.equal(restricted.bindings.get(ORCHESTRATE_TOOL) === first.orchestrate, false)
-  check(restricted, 'read-only change')
+  check(restricted, 'policy change')
   entries.set(DELEGATE_TOOL, { ...entries.get(DELEGATE_TOOL), marker: 're-registered' })
   const replaced = capture()
   assert.notEqual(replaced.delegate, restricted.delegate, 'real re-registration rotates delegate')
@@ -662,7 +658,7 @@ test('M13-59: real re-registration and permission changes still invalidate stric
   assert.equal(tools.registered(DELEGATE_TOOL, scope), undefined)
   // With delegate no longer visible, orchestrate gains the static root rule prefix.
   assert.notEqual(orchestrateOnly.orchestrate, replaced.orchestrate)
-  assert.match(orchestrateOnly.orchestrate.description, /^主代理仅规划/)
+  assert.match(orchestrateOnly.orchestrate.description, /^主代理协同执行/)
   check(orchestrateOnly, 'delegate removed from whitelist')
   allowed = [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'read']
   const restored = capture()
@@ -878,14 +874,12 @@ test('O1: registered() returns the original definition for guidance while regist
   const { tools, entries } = registryTools({
     raw: { [DELEGATE_TOOL]: rawDelegate, [ORCHESTRATE_TOOL]: rawOrchestrate, [DELEGATE_STATUS_TOOL_NAME]: rawStatus },
   })
-  let readOnly = false
   const policy = { childReusePolicy: 'adaptive', mainAgentCollaborationEnabled: false }
   const dispose = installToolSurface({
     tools,
     allowed: ALLOWED,
     resolveSessionConfig: () => policy,
-    readOnlyEnabled: () => readOnly,
-    describeDelegate: () => 'scoped delegate',
+    describeDelegate: () => (policy.mainAgentCollaborationEnabled ? 'collab delegate' : 'scoped delegate'),
     describeOrchestrate: () => 'scoped orchestrate',
   })
   const step = tools.getAll(mainAgent)
@@ -906,7 +900,7 @@ test('O1: registered() returns the original definition for guidance while regist
   assert.equal(tools.registered('delegate', childAgent), undefined, 'delegated child is masked')
 
   const before = tools.registrations.get(DELEGATE_TOOL, mainAgent)
-  readOnly = true
+  policy.mainAgentCollaborationEnabled = true
   const after = tools.registrations.get(DELEGATE_TOOL, mainAgent)
   assert.notEqual(after, before, 'a policy change rotates the projection')
   assert.ok(after.parameters.properties.readOnly)
@@ -949,13 +943,14 @@ test('O1: registered() hides shadowed official tools without calling getAll', ()
 test('registry lookup preserves step identity, not stale registrations or another session’s schema', () => {
   const { tools, entries } = registryTools()
   entries.set('delegate', { name: 'delegate', parameters: { properties: { readOnly: {} } } })
-  let readOnly = false
+  let extraAllowed = false
   const other = { id: 'other', options: {} }
   const original = tools.registered
   const list = tools.registrations.getAll
   const dispose = installToolSurface({
-    tools: cordisTools(tools), allowed: ALLOWED,
-    describeDelegate: () => 'scoped', readOnlyEnabled: (agent) => agent === other || readOnly,
+    tools: cordisTools(tools),
+    allowed: (agent) => (agent === other || extraAllowed ? ALLOWED : ALLOWED.filter((name) => name !== 'compress')),
+    describeDelegate: (list) => (list.includes('compress') ? 'scoped plus compress' : 'scoped'),
   })
   assert.equal(installToolSurface({ tools }), dispose)
   const step = tools.getAll(mainAgent)
@@ -965,13 +960,18 @@ test('registry lookup preserves step identity, not stale registrations or anothe
   assert.equal(tools.registered('subagent', mainAgent), undefined)
   assert.equal(tools.get('delegate', resumedChild), undefined)
   assert.equal(tools.get('edit', childAgent), entries.get('edit'))
-  assert.equal(declared.parameters.properties.readOnly, undefined)
-  assert.ok(tools.get('delegate', other).parameters.properties.readOnly)
+  assert.ok(declared.parameters.properties.readOnly)
+  assert.equal(tools.get('compress', mainAgent), undefined)
+  assert.notEqual(tools.get('compress', other), undefined)
+  assert.ok(declared.description.endsWith(' scoped'))
+  assert.ok(tools.get('delegate', other).description.endsWith('scoped plus compress'))
+  assert.notEqual(tools.get('delegate', other), declared)
   assert.equal(tools.get('delegate', mainAgent), declared)
   assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
-  readOnly = true
+  extraAllowed = true
   const next = tools.get('delegate', mainAgent)
   assert.notEqual(next, declared)
+  assert.ok(next.description.endsWith('scoped plus compress'))
   assert.ok(next.parameters.properties.readOnly)
   entries.set('delegate', { ...entries.get('delegate') })
   assert.notEqual(tools.get('delegate', mainAgent), next)
@@ -1045,18 +1045,17 @@ test('a lightweight getAll/get registry keeps get and getAll projection identity
   dispose()
 })
 
-test('O1: registered() keeps the main run_code exception, Team gating and disabled-scope policy aligned with getAll', () => {
+test('O1: registered() keeps the main run_code exception, whitelist gating and disabled-scope policy aligned with getAll', () => {
   const { tools, entries } = registryTools({ names: [...HOST_SURFACE, 'run_code'] })
   const rawRunCode = { name: 'run_code', description: 'PTC transport' }
   entries.set('run_code', rawRunCode)
   entries.set('team_task_create', { name: 'team_task_create', description: 'host Team creation' })
-  let allowTeam = true
+  let allowed = ['delegate', 'team_task_create']
   let enabled = true
   const dispose = installToolSurface({
     tools,
-    allowed: ['delegate', 'team_task_create'],
+    allowed: () => allowed,
     enabled: () => enabled,
-    allowAgentTeam: () => allowTeam,
     shadow: [['run_code', 'ops_run_code']],
   })
   assert.equal(tools.registered('run_code', mainAgent), rawRunCode)
@@ -1065,12 +1064,12 @@ test('O1: registered() keeps the main run_code exception, Team gating and disabl
   assert.equal(tools.registered('delegate', mainAgent), entries.get('delegate'))
   assert.equal(tools.registered('team_task_create', mainAgent), entries.get('team_task_create'))
 
-  allowTeam = false
+  allowed = ['delegate']
   assert.equal(tools.registered('team_task_create', mainAgent), undefined)
   assert.equal(tools.registrations.get('team_task_create', mainAgent), undefined)
   assert.equal(namesOf(tools.registrations.getAll(mainAgent)).includes('team_task_create'), false)
 
-  allowTeam = true
+  allowed = ['delegate', 'team_task_create']
   enabled = false
   assert.equal(tools.registered('delegate', mainAgent), undefined)
   assert.equal(tools.registered('run_code', mainAgent), rawRunCode)
@@ -1080,4 +1079,88 @@ test('O1: registered() keeps the main run_code exception, Team gating and disabl
   assert.equal(tools.registered('worktree_manage', childAgent), undefined)
   assert.equal(tools.registrations.get('run_code', mainAgent), rawRunCode)
   dispose()
+})
+
+test('DSH 0.4.0 getRegistration() (prototype method) keeps registrations.get/getAll identity aligned for Native and PTC', () => {
+  const entries = new Map([
+    ['delegate', { name: 'delegate', description: 'raw delegate' }],
+    ['orchestrate', { name: 'orchestrate', description: 'raw orchestrate' }],
+    [DELEGATE_STATUS_TOOL_NAME, { name: DELEGATE_STATUS_TOOL_NAME, description: 'raw status' }],
+    [WORKTREE_MANAGE_TOOL, { name: WORKTREE_MANAGE_TOOL, description: 'raw worktree' }],
+    ['edit', { name: 'edit', description: 'raw edit' }],
+  ])
+
+  class Dsh040ToolsService {
+    constructor() {
+      this.registrations = {
+        get: (name, scope) => this.getRegistration(name, scope),
+        getAll: () => [...entries.values()],
+      }
+    }
+    getRegistration(name) {
+      return entries.get(name)
+    }
+    get(name, scope) {
+      return this.registrations.get(name, scope)
+    }
+    getAll(scope) {
+      return this.registrations.getAll(scope)
+    }
+  }
+
+  const tools = new Dsh040ToolsService()
+  const originalRootGet = tools.get
+  let enabled = true
+  const dispose = installToolSurface({
+    tools,
+    allowed: ['delegate', 'orchestrate', DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL],
+    enabled: () => enabled,
+    describeDelegate: () => 'projected delegate',
+    describeOrchestrate: () => 'projected orchestrate',
+    resolveSessionConfig: () => ({ childReusePolicy: 'reuse-first', delegateInheritContextEnabled: false }),
+  })
+
+  // Must not wrap ToolsService.prototype.get when getRegistration seam is present.
+  assert.equal(Object.hasOwn(tools, 'get'), false)
+  assert.equal(tools.get, originalRootGet)
+
+  // Declared list and registrations.get must share strict object identity (ToolStep.declares & PTC binding).
+  const declared = tools.registrations.getAll(mainAgent)
+  assert.deepEqual(namesOf(declared), ['delegate', 'orchestrate', DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL])
+  for (const entry of declared) {
+    assert.equal(
+      tools.registrations.get(entry.name, mainAgent),
+      entry,
+      `registrations.get(${entry.name}) must match registrations.getAll identity`,
+    )
+  }
+
+  // Raw getRegistration keeps unprojected identity for guidanceText() and filters hidden names.
+  assert.equal(tools.getRegistration('delegate', mainAgent), entries.get('delegate'))
+  assert.equal(tools.getRegistration('orchestrate', mainAgent), entries.get('orchestrate'))
+  assert.equal(tools.getRegistration(DELEGATE_STATUS_TOOL_NAME, mainAgent), entries.get(DELEGATE_STATUS_TOOL_NAME))
+  assert.equal(tools.getRegistration(WORKTREE_MANAGE_TOOL, mainAgent), entries.get(WORKTREE_MANAGE_TOOL))
+  assert.equal(tools.getRegistration('edit', mainAgent), undefined)
+  assert.equal(tools.registrations.get('edit', mainAgent), undefined)
+
+  // Child agent cannot see root-only or denied dispatch tools.
+  assert.equal(tools.getRegistration('delegate', childAgent), undefined)
+  assert.equal(tools.getRegistration(DELEGATE_STATUS_TOOL_NAME, childAgent), undefined)
+  assert.equal(tools.getRegistration(WORKTREE_MANAGE_TOOL, childAgent), undefined)
+  assert.equal(tools.getRegistration('edit', childAgent), entries.get('edit'))
+  assert.equal(tools.registrations.get('edit', childAgent), entries.get('edit'))
+
+  // Dispatch mode off hides orchestrator tools and exposes host tools.
+  enabled = false
+  assert.equal(tools.getRegistration('delegate', mainAgent), undefined)
+  assert.equal(tools.registrations.get('delegate', mainAgent), undefined)
+  assert.equal(tools.getRegistration('edit', mainAgent), entries.get('edit'))
+  assert.equal(tools.registrations.get('edit', mainAgent), entries.get('edit'))
+
+  // Dispose deletes the own shadow property so prototype.getRegistration and registrations restore cleanly.
+  dispose()
+  assert.equal(Object.hasOwn(tools, 'getRegistration'), false)
+  assert.equal(tools.getRegistration, Dsh040ToolsService.prototype.getRegistration)
+  assert.equal(tools.getRegistration('delegate', mainAgent), entries.get('delegate'))
+  assert.equal(tools.registrations.get('delegate', mainAgent), entries.get('delegate'))
 })

@@ -7,7 +7,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { parseSessionGovernanceResult, parseToolCatalogResult, setSessionDispatchResolverForTests } from '../lib/session-tools.js'
 import { REPEAT_TOOL_REMINDER_SOURCE_KIND } from '../lib/supervise.js'
-import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION } from '../lib/api.js'
+import { ROOT_RULES_SECTION, SCENARIO_ROUTING_SECTION, disabledToolMessage } from '../lib/api.js'
 import { allowGuard } from '../lib/gate.js'
 import { HANDOFF_RECENCY_REMINDER } from '../lib/turn-control.js'
 import { ROOT_RULES_REPLACEMENT, ROOT_RULES_RETIREMENT } from '../lib/rules.js'
@@ -100,7 +100,6 @@ const HOST_TOOLS = [
   'ops_bash',
   'ops_read_files',
   'pwsh',
-  'ralph',
   'read',
   'read_image',
   'run_code',
@@ -110,7 +109,6 @@ const HOST_TOOLS = [
   'update_goal',
   'web_fetch',
   'web_search',
-  'workflow',
   ...mod.DEFAULT_ALLOWED_TOOLS,
 ]
 
@@ -475,7 +473,7 @@ test('C6 cold restart: dsh-session-auto-resume triggers the coordinated reminder
 
 test('a delegated child loses the delegation tools and keeps the native ones', () => {
   // Workers inherit the global table, so the surface drops the plugin's own pair — their
-  // descriptions are written for a planner. The host's `subagent`, `workflow` and every
+  // descriptions are written for a planner. The host's `subagent` and every
   // scope-local `ops_*` tool stay untouched: nothing is restricted.
   const { created, ctx } = start()
   const { agent, restricted, registered } = fakeAgent({ header: { delegationDepth: 1 } })
@@ -485,7 +483,7 @@ test('a delegated child loses the delegation tools and keeps the native ones', (
   assert.deepEqual(registered, [], 'a child gets no scoped tool registration')
   assert.equal(names.includes('delegate'), false)
   assert.equal(names.includes('orchestrate'), false)
-  for (const name of ['subagent', 'workflow', 'ops_bash', 'ops_read_files', 'read', 'edit']) {
+  for (const name of ['subagent', 'ops_bash', 'ops_read_files', 'read', 'edit']) {
     assert.equal(names.includes(name), true, name)
   }
 })
@@ -501,11 +499,10 @@ test('a child is masked on its very first request, and no restriction is ever in
   assert.deepEqual(restricted, [])
 })
 
-test('compact prompts: unrelated changes keep declarations stable; inheritance and read-only changes reproject', () => {
+test('compact prompts: unrelated changes keep declarations stable; inheritance changes reproject while legacy readOnlyEnabled is ignored', () => {
   const sections = []
   const { agent } = fakeAgent()
   const h = start({}, ({ ctx, state }) => {
-    state.readOnlyEnabled = true
     ctx.systemPrompt = { section(def) { sections.push(def); return () => {} } }
   })
   const names = ['delegate', 'orchestrate', 'delegate_status']
@@ -530,20 +527,19 @@ test('compact prompts: unrelated changes keep declarations stable; inheritance a
   assert.strictEqual(inherited[1], initial[1])
   assert.strictEqual(inherited[2], initial[2])
   h.state.readOnlyEnabled = false
-  const off = snapshot()
+  const afterLegacyOff = snapshot()
   for (const i of [0, 1]) {
-    assert.notStrictEqual(off[i], inherited[i])
+    assert.strictEqual(afterLegacyOff[i], inherited[i])
     assert.ok(Object.hasOwn(inherited[i].parameters.properties ?? inherited[i].parameters, 'readOnly'))
-    assert.equal(Object.hasOwn(off[i].parameters.properties ?? off[i].parameters, 'readOnly'), false)
   }
-  assert.match(root(), /readOnlyEnabled/)
+  assert.doesNotMatch(root(), /readOnlyEnabled/)
+  assert.match(root(), /只读任务须显式传 readOnly: true/)
   names.forEach((name, i) => assert.strictEqual(h.ctx.tools.registered(name, agent).guidance, guidance[i]))
 })
 
 test('compact prompts: the registered dispatch surface separates independent parallel delegate calls from repetitive multi-stage pipelines', () => {
   const { agent } = fakeAgent()
   const h = start({}, ({ ctx, state }) => {
-    state.readOnlyEnabled = true
     ctx.systemPrompt = { section() { return () => {} } }
   })
   const declarations = h.ctx.tools.getAll(agent)
@@ -570,7 +566,6 @@ test('compact prompts: measure the actual three declarations and the root channe
   const sections = []
   const { agent } = fakeAgent()
   const h = start({}, ({ ctx, state }) => {
-    state.readOnlyEnabled = true
     ctx.systemPrompt = { section(def) { sections.push(def); return () => {} } }
   })
   const names = ['delegate', 'orchestrate', 'delegate_status']
@@ -603,7 +598,8 @@ test('compact prompts: measure the actual three declarations and the root channe
   assert.match(h.ctx.tools.registered('orchestrate', agent).guidance.text, /^大量重复性操作用 orchestrate 做多阶段流水线派发。$/)
   assert.ok(size(guidance)[0] <= 100, `tightened guidance: ${size(guidance)[0]}`)
   assert.ok(size(editable)[0] <= 2200, `tightened editable text: ${size(editable)[0]}`)
-  assert.ok(size(full)[0] <= 5000, `tightened total: ${size(full)[0]}`)
+  // Ceiling includes the isolation and turn parameters on delegate_status; outer 5200 budget is unchanged.
+  assert.ok(size(full)[0] <= 5200, `tightened total: ${size(full)[0]}`)
 })
 
 test('compact prompts: one shared policy for native, PTC, context-only and bare registries', () => {
@@ -611,7 +607,6 @@ test('compact prompts: one shared policy for native, PTC, context-only and bare 
     const hooks = []
     const { agent } = fakeAgent()
     const h = start({ surface: [...SURFACE_TOOLS, 'run_code'] }, ({ ctx, state }) => {
-      state.readOnlyEnabled = true
       if (channel !== 'bare') ctx.systemPrompt = { [channel](def) { hooks.push(def); return () => {} } }
     })
     const render = (scope, ptc) => {
@@ -688,12 +683,15 @@ test('a main agent is guarded, and the surface carries only the shipped whitelis
   assert.deepEqual(restricted, [])
   assert.equal(guards.length, 1)
   assert.deepEqual(namesOf(ctx.tools.getAll(agent)), mod.DEFAULT_ALLOWED_TOOLS)
-  for (const name of ['read', 'edit', 'ops_bash', 'ops_read_files', 'subagent', 'workflow']) {
+  for (const name of ['read', 'edit', 'ops_bash', 'ops_read_files', 'subagent']) {
     assert.equal(namesOf(ctx.tools.getAll(agent)).includes(name), false, name)
   }
   for (const name of mod.DEFAULT_ALLOWED_TOOLS) assert.equal(guards[0]({ name }), undefined, name)
-  assert.match(guards[0]({ name: 'edit' }), /"edit" is not available to the main agent/)
-  assert.match(guards[0]({ name: 'subagent' }), /"subagent" is not available to the main agent/)
+  assert.equal(guards[0]({ name: 'edit' }), allowGuard(mod.DEFAULT_ALLOWED_TOOLS)({ name: 'edit' }))
+  assert.match(guards[0]({ name: 'edit' }), /“edit”/)
+  assert.equal(guards[0]({ name: 'subagent' }), allowGuard(mod.DEFAULT_ALLOWED_TOOLS)({ name: 'subagent' }))
+  assert.match(guards[0]({ name: 'subagent' }), /不在当前 allowedTools 白名单中/)
+  assert.doesNotMatch(guards[0]({ name: 'subagent' }), /ADR-0004|默认禁用/)
 })
 
 test('the shipped whitelist contains ten planning, worktree and acceptance tools, and every other name is refused', () => {
@@ -733,8 +731,6 @@ test('the shipped whitelist contains ten planning, worktree and acceptance tools
     'web_fetch',
     'web_search',
     'subagent',
-    'workflow',
-    'ralph',
     'decompress',
     'session_search',
     'session_trace',
@@ -749,9 +745,11 @@ test('the shipped whitelist contains ten planning, worktree and acceptance tools
     'wait_agent',
   ]) {
     assert.equal(shipped.includes(name), false, name)
-    assert.match(allowGuard(shipped)({ name }), /is not available to the main agent/, name)
+    assert.match(allowGuard(shipped)({ name }), /主代理当前不可调用/, name)
   }
   assert.equal(shipped.includes('wait_agent'), false)
+  assert.equal(shipped.includes('subagent'), false)
+  assert.equal(allowGuard([...shipped, 'subagent'])({ name: 'subagent' }), undefined)
 
   const { created, ctx } = start()
   const { agent, guards } = fakeAgent()
@@ -759,7 +757,7 @@ test('the shipped whitelist contains ten planning, worktree and acceptance tools
   const names = namesOf(ctx.tools.getAll(agent))
   assert.equal(names.includes('compress'), false, 'compress requires an explicit whitelist entry')
   for (const name of ['ops_bash', 'read', 'compress', 'decompress']) {
-    assert.match(guards[0]({ name }), /is not available to the main agent/, name)
+    assert.match(guards[0]({ name }), /主代理当前不可调用/, name)
   }
   assert.equal(guards[0]({ name: 'delegate' }), undefined)
 })
@@ -973,7 +971,7 @@ test('the switch being off still installs the guard and restores host tools with
   assert.equal(delegate.description.includes('主代理仅规划'), false)
   assert.equal(orchestrate.description.includes('主代理规则同 delegate'), false)
   assert.equal(guards[0]({ name: 'edit' }), undefined)
-  assert.match(guards[0]({ name: 'delegate' }), /"delegate" is disabled while dispatch mode is off/)
+  assert.equal(guards[0]({ name: 'delegate' }), disabledToolMessage('delegate'))
   assert.equal(logs.info.length, 0)
   assert.equal(logs.warn.length, 0)
 
@@ -991,20 +989,21 @@ test('a whitelist written in the panel reaches an open conversation, live', () =
   const { created, state } = start()
   const { agent, guards } = fakeAgent()
   created({ agent, source: 'create' })
-  assert.match(guards[0]({ name: 'read' }), /not available to the main agent/)
+  assert.match(guards[0]({ name: 'read' }), /主代理当前不可调用/)
   assert.equal(guards[0]({ name: 'delegate' }), undefined)
 
   state.allowed = [...mod.DEFAULT_ALLOWED_TOOLS, 'read']
   assert.equal(guards[0]({ name: 'read' }), undefined)
 
   state.allowed = mod.DEFAULT_ALLOWED_TOOLS.filter((name) => name !== 'delegate')
-  assert.match(guards[0]({ name: 'delegate' }), /"delegate" is not available to the main agent/)
+  assert.match(guards[0]({ name: 'delegate' }), /“delegate”/)
+  assert.match(guards[0]({ name: 'delegate' }), /主代理当前不可调用/)
   assert.equal(guards[0]({ name: 'orchestrate' }), undefined)
 
   // Unchecking every box disables every tool: an empty whitelist is not "use the default".
   state.allowed = []
   for (const name of ['delegate', 'orchestrate', 'compress', 'read']) {
-    assert.match(guards[0]({ name }), /is not available to the main agent/, name)
+    assert.match(guards[0]({ name }), /主代理当前不可调用/, name)
   }
 })
 
@@ -1413,14 +1412,14 @@ test('the enable switch flips the surface and rules in the open session through 
   assert.equal(delegate.description.includes('主代理仅规划'), false)
   assert.equal(orchestrate.description.includes('主代理规则同 delegate'), false)
   assert.equal(main.guards[0]({ name: 'edit' }), undefined, 'and lets regular host calls through')
-  for (const name of DISPATCH_TOOLS) assert.match(main.guards[0]({ name }), /disabled while dispatch mode is off/, name)
+  for (const name of DISPATCH_TOOLS) assert.equal(main.guards[0]({ name }), disabledToolMessage(name), name)
 
   state.enabled = true
   volatile()
   assert.deepEqual(namesOf(ctx.tools.getAll(main.agent)), mod.DEFAULT_ALLOWED_TOOLS)
   assert.match(ctx.tools.get('delegate', main.agent).description, /^主代理仅规划/)
   assert.doesNotMatch(ctx.tools.get('orchestrate', main.agent).description, /主代理/)
-  assert.match(main.guards[0]({ name: 'edit' }), /not available to the main agent/)
+  assert.match(main.guards[0]({ name: 'edit' }), /主代理当前不可调用/)
   assert.equal(main.guards[0]({ name: 'delegate' }), undefined)
 })
 
@@ -1436,7 +1435,7 @@ test('CUA: only the live program on this root lends its permission to its privat
   const token = Symbol('dsh.tool.execution')
   const program = { agent: main.agent, name: 'cua_run_code', token }
   const nested = { agent: main.agent, name: 'cua', parent: { token } }
-  const denied = /not available to the main agent/
+  const denied = /主代理当前不可调用/
 
   assert.deepEqual(namesOf(ctx.tools.getAll(main.agent)), ['cua_run_code'])
   assert.equal(guard(program), undefined)
@@ -1469,7 +1468,7 @@ test('CUA: ordinary PTC cannot lend access, concurrent transports clean up indep
   const check = (token) => guards[0]({ agent, name: 'cua', parent: { token } })
   const a = Symbol('dsh.tool.execution')
   const b = Symbol('dsh.tool.execution')
-  const denied = /not available to the main agent/
+  const denied = /主代理当前不可调用/
   await execute({ agent, name: 'run_code', token: a }, async () => {
     assert.match(check(a), denied)
     await execute({ agent, name: 'cua_run_code', token: b, parent: { token: a } }, async () => {
@@ -1925,7 +1924,7 @@ test('context inheritance defaults off and the session Remote receives live glob
   const prefix = scoped(a, 'delegate').description.split('子代理看不到本会话。')[0]
   assert.match(prefix, /^主代理仅规划/)
   const describe = (value) => prefix + delegate.describeFor(['delegate', 'orchestrate'], {
-    enabled: true, readOnlyEnabled: false, delegateInheritContextEnabled: value,
+    enabled: true, delegateInheritContextEnabled: value,
   })
   assert.equal(scoped(a, 'delegate').description, describe(false))
   assert.equal(scoped(b, 'delegate').description, describe(true))
@@ -1949,7 +1948,11 @@ test('dispatch off hides and blocks all four tools, and descendants cannot gover
   for (const name of DISPATCH_TOOLS) {
     assert.equal(namesOf(harness.ctx.tools.getAll(root)).includes(name), false, name)
     assert.equal(namesOf(harness.ctx.tools.getAll(child)).includes(name), false, name)
-    await assert.rejects(toolNamed(harness, name).execute({}, { agent: root }), /disabled while dispatch mode is off/, name)
+    await assert.rejects(
+      toolNamed(harness, name).execute({}, { agent: root }),
+      (error) => error.message === disabledToolMessage(name),
+      name,
+    )
   }
   harness.state.enabled = true
   const manage = toolNamed(harness, 'worktree_manage')
@@ -2083,7 +2086,7 @@ test('phase 2: per-call isolation takes precedence over live configuration and r
   harness.handlers.get('subagent/end')({ id: shared.subagentId, stopReason: 'completed' })
   assert.equal((await batch.execute(batchArgs, exec)).details?.worktrees, undefined)
   assert.equal(git('worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length, 1)
-  harness.state.readOnlyEnabled = true
+  harness.state.readOnlyEnabled = false
   await assert.rejects(delegate.execute({ ...isolatedClaim, readOnly: true, isolation: 'worktree' }, exec), /只读任务/)
   await assert.rejects(batch.execute({ ...batchArgs, isolation: 'unsupported' }, exec), /isolation/)
   launch = 'throw'
@@ -2092,7 +2095,7 @@ test('phase 2: per-call isolation takes precedence over live configuration and r
   launch = 'empty'
   const failedBatch = await batch.execute({ ...batchArgs, isolation: 'worktree' }, exec)
   assert.equal(failedBatch.agentsStarted, 0)
-  assert.match(failedBatch.errors[0].message, /did not return a result promise/)
+  assert.match(failedBatch.errors[0].message, /startActivation 未返回结果 Promise/)
   assert.deepEqual(failedBatch.details.worktrees, [])
   assert.equal(git('worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length, 1)
   launch = 'ok'
@@ -2840,7 +2843,7 @@ test('installed supervision gates forward whitelist misses and restore ordinary 
   h.state.allowed = mod.DEFAULT_ALLOWED_TOOLS
   await h.preStep()
   const guard = h.main.guards[0]
-  assert.match(guard({ name: 'read' }), /current supervision turn/)
+  assert.match(guard({ name: 'read' }), /当前巡检回合/)
   assert.doesNotMatch(guard({ name: 'read' }), /delegate|orchestrate/)
   h.event('turn/end', { turn: 1 })
   assert.equal(guard({ name: 'read' }), allowGuard(mod.DEFAULT_ALLOWED_TOOLS)({ name: 'read' }))
@@ -3962,7 +3965,7 @@ test('workerAgentPreset config, session Remote, delegate description downgrade, 
   const delegate = toolNamed(harness, 'delegate')
   const scoped = (scope, name) => harness.ctx.tools.getAll(scope).find((tool) => tool.name === name)
   const describe = (value) => delegate.describeFor(['delegate', 'orchestrate'], {
-    enabled: true, readOnlyEnabled: false, delegateInheritContextEnabled: value,
+    enabled: true, delegateInheritContextEnabled: value,
   })
 
   // Fork description active when delegateInheritContextEnabled=true and workerAgentPreset=''
@@ -4714,46 +4717,87 @@ function failedSettlementNotice(childId, id = 'p2c-failed-notice') {
   }
 }
 
-test('P2-2C 6A: agent/request-error grants bounded same-model retry hints only for tracked children after next() declines', async () => {
+test('P2-2C 6A: agent/request-finish grants bounded same-model retry hints only for tracked children after next() declines', async () => {
   const r = recoveryHarness()
   await r.h.created({ agent: r.parent.agent, source: 'create' })
   const exec = { agent: r.parent.agent, signal: new AbortController().signal }
   const value = await toolNamed(r.h, 'delegate').execute(
     { description: 'flaky worker', prompt: 'work', isolation: 'shared', writeScope: ['retry-error.js'] }, exec)
   assert.equal(value.subagentId, r.childId)
-  const handler = r.h.handlers.get('agent/request-error')
+  const handler = r.h.handlers.get('agent/request-finish')
   assert.equal(typeof handler, 'function')
-  assert.deepEqual(r.h.handlerOptions.get('agent/request-error'), { global: true })
+  assert.deepEqual(r.h.handlerOptions.get('agent/request-finish'), { global: true })
+  assert.equal(r.h.handlers.get('agent/request-error'), undefined, 'legacy agent/request-error listener is removed')
   const call = (payload, next = async () => undefined) => handler(payload, next)
 
   // The host (or dsh-llm-retry) already answered the waterfall: pass its decision through.
   let nextCalls = 0
   const hostDecision = { kind: 'allow' }
-  assert.equal(await call({ agent: r.child, failure: { code: 'STREAM_CLOSED', status: 503 } },
+  assert.equal(await call({ agent: r.child, reason: { kind: 'error', failure: { code: 'STREAM_CLOSED', status: 503 } } },
     async () => { nextCalls += 1; return hostDecision }), hostDecision)
   assert.equal(nextCalls, 1)
 
   // Only managed delegated children with a tracked retry record are eligible.
   const other = fakeAgent({ id: 'p2c-unmanaged-child', depth: 1 }).agent
-  assert.equal(await call({ agent: other, failure: { code: 'STREAM_CLOSED' } }), undefined)
-  assert.equal(await call({ agent: r.parent.agent, failure: { code: 'STREAM_CLOSED' } }), undefined)
-  assert.equal(await call({ failure: { code: 'STREAM_CLOSED' } }), undefined)
+  assert.equal(await call({ agent: other, reason: { kind: 'error', failure: { code: 'STREAM_CLOSED' } } }), undefined)
+  assert.equal(await call({ agent: r.parent.agent, reason: { kind: 'error', failure: { code: 'STREAM_CLOSED' } } }), undefined)
+  assert.equal(await call({ reason: { kind: 'error', failure: { code: 'STREAM_CLOSED' } } }), undefined)
+  // Error kind without failure details cannot be classified for same-model retry.
+  assert.equal(await call({ agent: r.child, reason: { kind: 'error' } }), undefined)
   // D-class failures never consume the same-model budget.
-  assert.equal(await call({ agent: r.child, failure: { code: 'AUTH', status: 401, message: 'invalid credentials' } }), undefined)
-  assert.equal(await call({ agent: r.child, failure: { code: 'STREAM_CLOSED' }, signal: AbortSignal.abort() }), undefined)
+  assert.equal(await call({ agent: r.child, reason: { kind: 'error', failure: { code: 'AUTH', status: 401, message: 'invalid credentials' } } }), undefined)
+  assert.equal(await call({ agent: r.child, reason: { kind: 'error', failure: { code: 'STREAM_CLOSED' } }, signal: AbortSignal.abort() }), undefined)
 
-  assert.deepEqual(await call({ agent: r.child, failure: { code: 'STREAM_CLOSED', status: 503, message: 'socket closed' }, signal: new AbortController().signal }), { kind: 'retry' })
-  assert.deepEqual(await call({ agent: r.child, failure: { code: 'PI_AI_ERROR', status: 502 } }), { kind: 'retry' })
-  assert.equal(await call({ agent: r.child, failure: { code: 'STREAM_CLOSED' } }), undefined,
+  assert.deepEqual(await call({ agent: r.child, reason: { kind: 'error', failure: { code: 'STREAM_CLOSED', status: 503, message: 'socket closed' } }, signal: new AbortController().signal }), { kind: 'retry' })
+  assert.deepEqual(await call({ agent: r.child, reason: { kind: 'error', failure: { code: 'PI_AI_ERROR', status: 502 } } }), { kind: 'retry' })
+  assert.equal(await call({ agent: r.child, reason: { kind: 'error', failure: { code: 'STREAM_CLOSED' } } }), undefined,
     'the configured two-attempt same-model budget is now exhausted')
-  assert.equal(r.selectCalls.length, 0, 'request-error handling never switches the model')
-  assert.equal(r.prompts.length, 0, 'a request-error hint does not enqueue a prompt itself')
+  assert.equal(r.selectCalls.length, 0, 'request-finish handling never switches the model')
+  assert.equal(r.prompts.length, 0, 'a request-finish hint does not enqueue a prompt itself')
   assert.equal(r.inbox.length, 0)
 
   const item = (await toolNamed(r.h, 'delegate_status').execute({ childId: r.childId }, exec)).details.items[0]
   assert.equal(item.retryCount, 2)
   assert.equal(item.lastFailureCode, 'PI_AI_ERROR')
   assert.equal(item.lastFailureStatus, 502)
+})
+
+test('P2-2C 6A: agent/request-finish never retries completed turns or unconfirmed/non-error cancellations', async () => {
+  const r = recoveryHarness()
+  await r.h.created({ agent: r.parent.agent, source: 'create' })
+  const exec = { agent: r.parent.agent, signal: new AbortController().signal }
+  await toolNamed(r.h, 'delegate').execute(
+    { description: 'flaky worker', prompt: 'work', isolation: 'shared', writeScope: ['retry-finish-guard.js'] }, exec)
+  const handler = r.h.handlers.get('agent/request-finish')
+  const call = (payload, next = async () => undefined) => handler(payload, next)
+  const failure = { code: 'STREAM_CLOSED', status: 503, message: 'socket closed' }
+
+  // Completed turns never retry even if a stale failure field is still attached.
+  assert.equal(await call({ agent: r.child, reason: { kind: 'completed' }, signal: new AbortController().signal }), undefined)
+  assert.equal(await call({ agent: r.child, reason: { kind: 'completed', failure }, signal: new AbortController().signal }), undefined)
+  // Missing reason (or legacy top-level failure without reason) passes decision straight through.
+  const hostDecision = { kind: 'allow' }
+  assert.equal(await call({ agent: r.child, signal: new AbortController().signal }), undefined)
+  assert.equal(await call({ agent: r.child, failure }, async () => hostDecision), hostDecision)
+  assert.equal(await call({ agent: r.child, reason: { kind: 'completed', failure } }, async () => hostDecision), hostDecision)
+
+  // Non-error cancellation kinds and aborted reasons without an aborted signal never retry.
+  for (const kind of ['cancelled', 'canceled', 'interrupted']) {
+    assert.equal(await call({ agent: r.child, reason: { kind, failure }, signal: new AbortController().signal }), undefined, kind)
+  }
+  assert.equal(await call({ agent: r.child, reason: { kind: 'aborted', failure } }), undefined,
+    'aborted reason without signal must not retry')
+  assert.equal(await call({ agent: r.child, reason: { kind: 'aborted', failure }, signal: new AbortController().signal }), undefined,
+    'aborted reason with signal.aborted !== true must not retry')
+  assert.equal(await call({ agent: r.child, reason: { kind: 'aborted', failure }, signal: AbortSignal.abort() }), undefined,
+    'aborted reason with an already-aborted signal must not retry')
+
+  // None of the non-retry outcomes above consumed the two-attempt same-model budget.
+  assert.deepEqual(await call({ agent: r.child, reason: { kind: 'error', failure } }), { kind: 'retry' })
+  assert.deepEqual(await call({ agent: r.child, reason: { kind: 'error', failure } }), { kind: 'retry' })
+  assert.equal(r.selectCalls.length, 0)
+  assert.equal(r.prompts.length, 0)
+  assert.equal(r.inbox.length, 0)
 })
 
 test('P2-2C 6A: a successful same-model retry suppresses only the failed notice and rejects the parent step', async () => {
@@ -5226,10 +5270,10 @@ test('getSessionGovernance reflects live active leases, retry and fallback diagn
   const activeDiagnosedAt = now
 
   // Two bounded same-model retry hints, then an error turn/end supplies kind/code/status/cancel cause.
-  const requestError = h.handlers.get('agent/request-error')
+  const requestFinish = h.handlers.get('agent/request-finish')
   const decline = async () => undefined
-  assert.deepEqual(await requestError({ agent: children.get(activeId), failure: { code: 'STREAM_CLOSED', status: 503, message: 'socket closed' }, signal: new AbortController().signal }, decline), { kind: 'retry' })
-  assert.deepEqual(await requestError({ agent: children.get(activeId), failure: { code: 'PI_AI_ERROR', status: 502 } }, decline), { kind: 'retry' })
+  assert.deepEqual(await requestFinish({ agent: children.get(activeId), reason: { kind: 'error', failure: { code: 'STREAM_CLOSED', status: 503, message: 'socket closed' } }, signal: new AbortController().signal }, decline), { kind: 'retry' })
+  assert.deepEqual(await requestFinish({ agent: children.get(activeId), reason: { kind: 'error', failure: { code: 'PI_AI_ERROR', status: 502 } } }, decline), { kind: 'retry' })
   h.handlers.get('session/event')(children.get(activeId).session, {
     type: 'turn/end',
     data: { turn: 1, reason: { kind: 'error', error: { code: 'AUTH', status: 401, message: 'invalid key' }, reason: { kind: 'auth' } } },
@@ -6225,7 +6269,7 @@ test('运行中扩域拒绝 readOnly 切换与只读子代理，零租约或写�
   assert.deepEqual(expanded.details.writeScope, ['writable.js', 'writable-more.js'])
 
   // A genuinely read-only running child has no lease and cannot be given a write scope.
-  r.h.state.readOnlyEnabled = true
+  r.h.state.readOnlyEnabled = false
   const reader = await r.delegate.execute({ description: 'reader', prompt: 'read only', isolation: 'shared', readOnly: true }, r.exec)
   assert.equal(reader.readOnly, true)
   const readerId = reader.subagentId
@@ -6295,7 +6339,7 @@ test('闲置子代理 delegate_status edit 保持原样：保存 pendingNextTurn
   let row = (await r.query()).find((item) => item.childId === childId)
   assert.deepEqual(row.writeScope, ['old.js'], 'idle editing does not live-expand the effective scope')
   assert.deepEqual(row.pendingNextTurn, { readOnly: false, writeScope: ['replacement.js'] }, 'idle editing replaces, never unions with old.js')
-  r.h.state.readOnlyEnabled = true
+  r.h.state.readOnlyEnabled = false
   const readOnly = await r.status.execute({ action: 'edit', childId, readOnly: true }, r.exec)
   assert.deepEqual(readOnly.details, {
     action: 'edit', childId, parentId: r.parentId,
@@ -6488,7 +6532,7 @@ test('外部单文件代理可在闲置时切换只读，下一轮清空写域',
   const cwd = temporaryTree(t, 'dsh-idle-ro-')
   const { subagentId: childId } = await r.start(['granted.txt'], { cwd })
   await r.h.handlers.get('subagent/end')({ id: childId, stopReason: 'completed' })
-  r.h.state.readOnlyEnabled = true
+  r.h.state.readOnlyEnabled = false
   const saved = await r.status.execute({ action: 'edit', childId, readOnly: true, writeScope: [] }, r.exec)
   assert.deepEqual(saved.details.pendingNextTurn, { readOnly: true, writeScope: [] })
   assert.equal((await r.governance()).counts.activeLeases, 0)

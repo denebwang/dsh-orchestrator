@@ -41,27 +41,31 @@ Open **Subagent behavior**. If you plan to iterate with the same subagent, check
 <details>
 <summary>Example settings for a long task (not the defaults)</summary>
 
-<img src="images/v2/behavior.png" width="500" alt="Adaptive reuse, zero-minute idle timeout, checks every 300 seconds with no limit">
+<img src="images/v2/behavior-en.png" width="500" alt="Prefer reuse, zero-minute archive timeout, checks every 240 seconds with unlimited notices">
 
-This example checks every 300 seconds with unlimited notices. The defaults are 600 seconds and up to 3 notices per subagent.
+This example checks every 240 seconds with unlimited notices. The defaults are 600 seconds and up to 3 notices per subagent.
 
 </details>
 
-Checks cover `delegate` tasks and still-running stages of official background Jobs, without interrupting the subagent. Explicit foreground batches and batches degraded to foreground are not registered for checks. A repeated-tool warning from DSH can trigger an earlier check. A busy main agent, a pending notice or an exhausted budget may delay or prevent delivery.
+Checks use deterministic zero-token scanning covering `delegate` tasks and still-running stages of official background Jobs, surfacing a 150-character excerpt and the last 7 tool calls without interrupting the subagent. When the main agent is busy, notices piggyback via host `agent.inject` (`next-step` single-slot overwrite) with zero extra turns. The `stalled` threshold is decoupled from short intervals at `180s`, and outputs of 120+ characters receive a `75s` delivery-tail grace window.
 
 Reading and summarizing logs does not call a model. The main agent’s response and any corrective messages can incur costs. The cache sample in the panel does not establish a provider’s cache lifetime.
+
+## Prompts & Deliveries sidebar
+
+In v2.1.0, the independent `orchestrator-digest` component adds a **Prompts & Deliveries** tab in the right sidebar by default. It displays three filtered views: user prompts with main replies, completed `delegate` deliveries with replies (including `omitClosingText` pairing), and completed `orchestrate` batch deliveries. Enable or disable it independently on the DSH Plugins page; entry guidance is also available under **More**.
 
 ## Read subagent details
 
 Hover over a subagent in the session status panel. Check the final outcome first, then the retry history and reuse status.
 
 <p align="center">
-  <img src="images/v2/child.png" width="290" alt="Completed task with one PI_AI_ERROR retry, no fallback, a discarded worktree and retired reuse status">
+  <img src="images/v2/child-en.png" width="290" alt="Completed task with one PI_AI_ERROR retry, a worktree ready for review, and hover tooltip showing the full status">
 </p>
 
 - **Completed** means the task ultimately succeeded. The last failure describes an earlier attempt.
-- **Retries 1 / 2, fallback 0** means one of two same-model retries was used. The model never changed.
-- **Reuse status `retired`** means the plugin will no longer reuse this subagent. Start a new delegation even if the host indicates the conversation can continue.
+- **Retries 1 / 1** means the single configured same-model retry was used after `PI_AI_ERROR`, with no model switch.
+- **Worktree: Ready for review** means the isolated worktree still holds unmerged changes waiting for the main agent to inspect or merge. (When a subagent is no longer eligible for reuse, the card shows a `retired` reuse status instead.)
 
 Narrow panels prioritize the model name and reasoning effort. Hover over a shortened value to see it in full.
 
@@ -70,7 +74,7 @@ Narrow panels prioritize the model name and reasoning effort. Hover over a short
 
 Open **Scenario & fallback routing → Default fallback**. Same-model retries and model switching have separate switches.
 
-<img src="images/v2/retry.png" width="700" alt="Same-model retries limited to two, model fallback disabled">
+<img src="images/v2/retry-en.png" width="700" alt="Same-model retries limited to one, model fallback disabled">
 
 Authentication failures, context overflow, content refusal and explicit cancellation do not trigger automatic retries or model changes.
 
@@ -88,7 +92,7 @@ Authentication failures, context overflow, content refusal and explicit cancella
 
 `synced` describes the worktree at merge time. The plugin checks it again before waking the subagent. If it has uncommitted changes or unmerged commits, inspect the diff before cleaning up.
 
-Each item keeps its agent across stages by default. Set `reuse: false` on a stage to start a new agent for that item. Once the batch settles and releases its leases, use `delegate_status(action: "edit")` to adjust the current agent’s scope if needed, then `send_message` to continue or retry. Each stage keeps its own [saved result](tools.md).
+Each item keeps its agent across stages by default. Set `reuse: false` on a stage to start a new agent for that item. While idle, use `delegate_status(action: "edit")` to adjust `writeScope`, `isolation` (`auto`/`worktree`/`shared`), or `description`, then `send_message` to continue or retry; if a closing reply appears truncated, inspect it via `delegate_status(action: "result", childId, turn?)`. Each stage keeps its own [saved result](tools.md).
 
 When no more revisions are needed, ask the main agent to clean up the retained worktree. To delete it after every merge, enable **More → Delete worktree automatically after merge**. [See merge and cleanup options](tools.md#worktree-management)
 

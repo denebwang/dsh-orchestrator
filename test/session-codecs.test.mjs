@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   AUTO_RETRY_MAX_ATTEMPTS, CONFIG_DEFAULTS, CONFIG_FIELDS, FALLBACK_MODES, IDLE,
+  CLIENT_LOCALE_METHOD,
   INHERIT_AGENT_PRESET_SENTINEL, INTERVAL, MAX_FALLBACK_ROUTES, MAX_SCENARIO_ROUTING_ENTRIES,
   MAX_WORKSPACE_ENTRIES, PATROL_COUNT, POLICY_DEFAULTS, RECOVERY_DEFAULTS, REUSE_POLICIES,
   SESSION_CONFIG_PARSERS, SESSION_GOVERNANCE_METHOD, SESSION_TOOLS_NAMESPACE,
@@ -13,8 +14,8 @@ import {
 const EXPECTED_FIELDS = [
   'mainAgentCollaborationEnabled', 'childReusePolicy', 'childIdleTimeoutMinutes', 'deleteWorktreeAfterMerge',
   'autoRetryEnabled', 'autoRetryMaxAttempts', 'workerFallbackEnabled', 'workerFallbackMode', 'workerFallbackRoutes',
-  'enabled', 'worktreeIsolationEnabled', 'readOnlyEnabled', 'peerReadOnlyConsultEnabled',
-  'delegateInheritContextEnabled', 'workerRoute', 'workerAgentPreset', 'scenarioRoutingEnabled',
+  'enabled', 'worktreeIsolationEnabled', 'peerReadOnlyConsultEnabled',
+  'delegateInheritContextEnabled', 'immediateConfigApply', 'workerRoute', 'workerAgentPreset', 'scenarioRoutingEnabled',
   'scenarioRoutingEntries', 'scenarioRoutingPresets', 'scenarioRoutingActivePreset',
   'superviseIntervalSeconds', 'superviseMaxNoticesPerChild', 'superviseUnlimited',
   'allowedTools',
@@ -78,9 +79,9 @@ test('CONFIG_FIELDS and the parser table follow the same 24-field canonical orde
     workerFallbackRoutes: [],
     enabled: false,
     worktreeIsolationEnabled: true,
-    readOnlyEnabled: true,
     peerReadOnlyConsultEnabled: false,
     delegateInheritContextEnabled: false,
+    immediateConfigApply: false,
     workerRoute: null,
     workerAgentPreset: '',
     scenarioRoutingEnabled: false,
@@ -103,7 +104,7 @@ test('canonical error texts use the reuse enum wording and CONFIG_FIELDS order',
   const recordMessage = `expected record with fields ${CONFIG_FIELDS.join(', ')}`
   assert.match(recordMessage,
     /^expected record with fields mainAgentCollaborationEnabled, childReusePolicy, childIdleTimeoutMinutes, deleteWorktreeAfterMerge, /)
-  assert.ok(recordMessage.includes(', enabled, worktreeIsolationEnabled, readOnlyEnabled, '))
+  assert.ok(recordMessage.includes(', enabled, worktreeIsolationEnabled, peerReadOnlyConsultEnabled, '))
   const state = { sessionId: 'S1', enabled: true, allowedTools: [], config: {}, revision: 1, storageReady: true }
   const descriptors = createSessionToolsDescriptors()
   for (const method of ['get', 'set', 'setConfig', 'clear']) {
@@ -116,6 +117,32 @@ test('canonical error texts use the reuse enum wording and CONFIG_FIELDS order',
   const complete = { ...CONFIG_DEFAULTS }
   assert.throws(() => parseSessionToolsResult({ ...state, config: { ...complete, unexpected: true } }),
     { name: 'TypeError', message: recordMessage })
+  // A legacy 21-field wire snapshot omitting immediateConfigApply hydrates cleanly to false.
+  const { immediateConfigApply: _omitted, ...legacy21 } = complete
+  const hydrated = parseSessionToolsResult({ ...state, config: legacy21 })
+  assert.equal(hydrated.config.immediateConfigApply, false)
+  assert.throws(() => parseSessionToolsResult({ ...state, config: { ...complete, immediateConfigApply: 'yes' } }),
+    { name: 'TypeError', message: 'immediateConfigApply must be a boolean' })
+})
+
+test('retired readOnlyEnabled is ignored by patch, request and wire result parsers without loosening other unknown keys', () => {
+  assert.deepEqual(parseSessionConfigPatch({ readOnlyEnabled: false, enabled: true }), { enabled: true })
+  assert.deepEqual(parseSessionConfigPatch({ readOnlyEnabled: 'legacy-non-boolean' }), {})
+  assert.equal(Object.hasOwn(SESSION_CONFIG_PARSERS, 'readOnlyEnabled'), false)
+  assert.deepEqual(parseSessionConfigRequest({ readOnlyEnabled: true, peerReadOnlyConsultEnabled: true }),
+    { peerReadOnlyConsultEnabled: true })
+  assert.deepEqual(parseSessionConfigRequest({ readOnlyEnabled: false, allowedTools: null }), { allowedTools: null })
+  assert.throws(() => parseSessionConfigRequest({ readOnlyEnabled: false, unknownField: 1 }),
+    { name: 'TypeError', message: 'unknown config field: unknownField' })
+  const legacyResult = {
+    sessionId: 'S1', enabled: true, storageReady: true, revision: 1, allowedTools: ['delegate'],
+    config: { ...CONFIG_DEFAULTS, allowedTools: ['delegate'], readOnlyEnabled: false },
+  }
+  const parsed = parseSessionToolsResult(legacyResult)
+  assert.equal(Object.hasOwn(parsed.config, 'readOnlyEnabled'), false)
+  assert.deepEqual(parsed.config.allowedTools, ['delegate'])
+  assert.throws(() => parseSessionToolsResult({ ...legacyResult, config: { ...legacyResult.config, unknownField: 1 } }),
+    { name: 'TypeError', message: `expected record with fields ${CONFIG_FIELDS.join(', ')}` })
 })
 
 test('parseSessionConfigRequest allows only a top-level own allowedTools:null reset marker', () => {
@@ -209,6 +236,7 @@ test('createSessionToolsDescriptors builds nine strict direct descriptors in wir
     ['setWorkspaceRouting', [['sessionId', 'SessionId'], ['config', 'OrchestratorWorkspaceRoutingConfig']], 'OrchestratorWorkspaceRoutingResult'],
     [TOOL_CATALOG_METHOD, [], 'OrchestratorToolCatalogResult'],
     [SESSION_GOVERNANCE_METHOD, [['sessionId', 'SessionId']], 'OrchestratorSessionGovernanceResult'],
+    [CLIENT_LOCALE_METHOD, [['locale', 'OrchestratorClientLocale']], 'OrchestratorClientLocaleResult'],
   ])
   for (const entry of descriptors) {
     assert.equal(entry.id, `${SESSION_TOOLS_PACKAGE}/${SESSION_TOOLS_NAMESPACE}/${entry.method}`)

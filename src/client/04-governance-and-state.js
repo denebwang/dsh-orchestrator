@@ -60,7 +60,15 @@ function governanceValueNodes(fact) {
 }
 
 function GovernanceDetails({ governance, sessionId, itemId, t }) {
-  const child = useLiveRead(governance, sessionId)?.children.find(row => row.childId === itemId)
+  const snapshot = useLiveRead(governance, sessionId)
+  const child = snapshot?.children.find(row => row.childId === itemId)
+  React.useEffect(() => {
+    if (!sessionId || !itemId) return
+    const current = governance?.read?.(sessionId)
+    if (current && !current.children.some(row => row.childId === itemId)) {
+      governance.invalidate?.(sessionId)
+    }
+  }, [governance, sessionId, itemId])
   if (!child) return null
   const { activeRoute: route, routeSource: source, worktree, writeScope, lastRetriedAt } = child
   const facts = []
@@ -431,13 +439,13 @@ function createGlobalSnapshot(plugin, worker, catalog = catalogOf(plugin), offic
     enabled: plugin?.enabled ?? false,
     worktreeIsolationEnabled: worktreeIsolationOf(plugin),
     deleteWorktreeAfterMerge: plugin?.deleteWorktreeAfterMerge === true,
-    readOnlyEnabled: plugin?.readOnlyEnabled !== false,
     peerReadOnlyConsultEnabled: plugin?.peerReadOnlyConsultEnabled === true,
     mainAgentCollaborationEnabled: plugin?.mainAgentCollaborationEnabled === true,
     childReusePolicy: REUSE_POLICIES.includes(plugin?.childReusePolicy) ? plugin.childReusePolicy : 'adaptive',
     childIdleTimeoutMinutes: Number.isInteger(plugin?.[IDLE.key]) && plugin[IDLE.key] >= IDLE.min &&
       plugin[IDLE.key] <= IDLE.max ? plugin[IDLE.key] : IDLE.fallback,
     delegateInheritContextEnabled: plugin?.delegateInheritContextEnabled === true,
+    immediateConfigApply: plugin?.immediateConfigApply === true,
     workerRoute: effectiveWorkerRoute,
     workerAgentPreset: workerAgentPresetOf(plugin),
     autoRetryEnabled: typeof plugin?.autoRetryEnabled === 'boolean'
@@ -587,9 +595,9 @@ function useSessionConfig(sessionId, remote, open, t) {
 }
 
 const GLOBAL_DRAFT_FIELD_ORDER = [
-  'enabled', 'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge', 'readOnlyEnabled',
+  'enabled', 'worktreeIsolationEnabled', 'deleteWorktreeAfterMerge',
   'peerReadOnlyConsultEnabled', 'mainAgentCollaborationEnabled', 'childReusePolicy',
-  'childIdleTimeoutMinutes', 'delegateInheritContextEnabled', 'workerAgentPreset',
+  'childIdleTimeoutMinutes', 'delegateInheritContextEnabled', 'immediateConfigApply', 'workerAgentPreset',
   'autoRetryEnabled', 'autoRetryMaxAttempts', 'workerFallbackEnabled', 'workerFallbackMode',
   'workerFallbackRoutes', 'scenarioRoutingEnabled', 'scenarioRoutingEntries',
   'scenarioRoutingPresets', 'scenarioRoutingActivePreset',

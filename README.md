@@ -28,7 +28,7 @@
 
 **dsh-orchestrator** lets several models work together in one DeepSeek Harness (DSH) session. The **main agent** breaks down the request and reviews the results. **Subagents** work in parallel in separate directories, so the main agent can merge one change and send another back for revision.
 
-> **Personal fork `2.0.4-fork.2`**: on upstream v2.0.4 this retains named routing presets (adapted to v2 row switches, fallback chains, `useConfigDraft` staging and the `src/client/` build pipeline, each carrying its own default subagent model route, with a compact summary selector and a horizontal workbench toolbar) and **dispatch mode explicitly enabled per conversation** (off by default; the legacy global `enabled` no longer applies). See [Fork notes](docs/FORK.md).
+> **Personal fork `2.1.2-fork.1`**: on upstream v2.1.2 this retains named routing presets (adapted to v2 row switches, fallback chains, `useConfigDraft` staging and the `src/client/` build pipeline, each carrying its own default subagent model route, with a compact summary selector and a horizontal workbench toolbar) and **dispatch mode explicitly enabled per conversation** (off by default; the legacy global `enabled` no longer applies). See [Fork notes](docs/FORK.md).
 
 ---
 
@@ -49,6 +49,7 @@ https://github.com/user-attachments/assets/f540b545-c697-4bbc-abb2-d55f74041172
 | [Main agent tool permissions](#main-agent-tool-permissions) | Reserve the main model for planning and review, with optional access to source files and search. |
 | [Model routing by task](#model-routing-by-task) | Use different models and presets for design, implementation and review. |
 | [Background checks and feedback](#background-checks-and-feedback) | Spot a task going off track and redirect the subagent while it works. |
+| Prompts & Deliveries sidebar | Review user prompts, completed `delegate` deliveries and finished `orchestrate` batches in a dedicated right-sidebar tab. |
 | [Shared directory checks](#shared-directory-checks) | Catch overlapping write requests before a second task starts. |
 | [Git worktree isolation and reuse](#git-worktree-isolation-and-reuse) | Review changes separately and bring the same subagent back after a merge. |
 | [Reloads and restarts](#reloads-and-restarts) | Keep monitoring through a plugin reload and check interrupted tasks after a restart. |
@@ -64,7 +65,7 @@ https://github.com/user-attachments/assets/f540b545-c697-4bbc-abb2-d55f74041172
 
 In dispatch mode, subagents handle file access, source searches and shell commands by default. The plugin omits those tool definitions from the main model’s requests and rejects direct calls to tools outside its allowlist.
 
-![Dispatch panel with subagent settings on the left and Allowed Tools for the main agent on the right](docs/images/v2/dispatch.png)
+![Dispatch panel with subagent settings on the left and Allowed Tools for the main agent on the right](docs/images/v2/dispatch-en.png)
 
 The **Allowed Tools** panel controls how much work the main agent can do itself. For instance, it can read and search the source without permission to edit files or run commands. Turning off dispatch mode restores normal tool access in the same session.
 
@@ -75,10 +76,10 @@ Dispatch mode is on by default. The [main agent allowlist](docs/configuration.md
 The model that works best for visual design may not be the one you want reviewing code. Each scenario can have its own model, reasoning effort and Agent Preset. The main agent chooses a scenario by its description. An explicit model request in the current message takes priority.
 
 <p align="center">
-  <img src="docs/images/v2/scenario.png" width="680" alt="The custom Visual design scenario uses minimax-m4 and the worker-PTC preset">
+  <img src="docs/images/v2/scenario-en.png" width="680" alt="The Testing & acceptance verification preset scenario uses GPT-6.3 Astra with the ptc preset and a custom fallback">
 </p>
 
-The six built-in scenarios include debugging, documentation and testing. The custom Visual design scenario above pairs `minimax-m4` with the `worker-PTC` preset.
+The six built-in scenarios include debugging, documentation and testing. The `Testing & acceptance verification` scenario above pairs `GPT-6.3 Astra` with the `ptc` preset and a custom fallback to `Gemini 4 Neon`.
 
 Scenario routes start disabled. Enable them individually in [Models and scenarios](docs/configuration.md#models-and-scenarios). Unmatched tasks use the default subagent model, which syncs with DSH and follows the parent model when left blank.
 
@@ -86,7 +87,7 @@ For a broken stream or timeout, the plugin retries up to twice on the same model
 
 ### Background checks and feedback
 
-A subagent can get stuck repeating a command or spend time investigating something outside the assignment. By default, the plugin checks individual delegations every 600 seconds, with up to 3 notices per subagent. The [background check settings](docs/configuration.md#background-checks) let you adjust the interval or remove the limit. A repeated-tool warning from DSH can trigger an earlier check.
+A subagent can get stuck repeating a command or spend time investigating something outside the assignment. By default, the plugin runs deterministic zero-token checks every 600 seconds (up to 3 notices per subagent), surfacing a 150-character excerpt and the last 7 tool calls. See [background check settings](docs/configuration.md#background-checks).
 
 The main agent can send a correction or stop the task. Reading and summarizing logs requires no model calls. The main agent’s assessment and reply can incur model costs.
 
@@ -95,11 +96,11 @@ The main agent can send a correction or stop the task. Reading and summarizing l
 >
 > The task had been running for about 30 minutes, with 15 more tool calls since the previous check. The subagent had finished measuring a popover and moved on to an unrelated configuration change.
 >
-> ![The fifth check reports 15 additional tool calls and a task still in progress](docs/images/v2/patrol.png)
+> ![The fifth check reports 15 additional tool calls and a task still in progress](docs/images/v2/patrol-en.png)
 >
 > The main agent asked it to stop investigating, clean up the test environment and report what it had and hadn’t verified.
 >
-> ![The main agent sends a correction and receives a delivery confirmation](docs/images/v2/correction.png)
+> ![The main agent sends a correction and receives a delivery confirmation](docs/images/v2/correction-en.png)
 >
 > </details>
 
@@ -122,11 +123,11 @@ By default, the plugin reuses subagents as needed and archives them after 5 idle
 >
 > The changes from `wt-fa4a58e6` are now on the main branch. The merge receipt shows `deleteAfterMerge: false`, so the directory stays in place.
 >
-> ![Successful merge with the original worktree directory retained](docs/images/v2/merge.png)
+> ![Successful merge with the original worktree directory retained](docs/images/v2/merge-en.png)
 >
 > The same worktree now appears as `synced`. It matched the main branch at merge time. That status says nothing about whether the subagent is still running.
 >
-> ![The worktree list shows two synced worktrees after the merge](docs/images/v2/synced.png)
+> ![The worktree list shows two synced worktrees after the merge](docs/images/v2/synced-en.png)
 >
 > Before waking the subagent, the plugin updates a clean worktree to the latest mainline commit. It stops if it finds uncommitted changes or unmerged commits, leaving the work intact.
 >
@@ -159,14 +160,15 @@ Each batch supports up to 64 items and 8 stages. Concurrency defaults to 3 and c
 </div>
 
 > [!IMPORTANT]
-> **Starting with v2.0.0, this plugin does not support DSH 0.2.x.** It requires DSH `>=0.3.0-rc.1 <0.4.0-0` and Node.js 22 or later. If you’re staying on DSH `0.2.2-rc.5`, keep plugin v1.2.3.
+> **Starting with v2.1.0, this plugin targets DSH `>=0.4.0-alpha.1 <0.5.0-0`** and Node.js 22 or later.
 
 <details>
 <summary>View plugin and DSH version compatibility</summary>
 
 | Plugin | DSH range |
 | --- | --- |
-| v2.0.0–v2.0.4 | `>=0.3.0-rc.1 <0.4.0-0` |
+| v2.1.0 | `>=0.4.0-alpha.1 <0.5.0-0` |
+| v2.0.0–v2.1.2 | `>=0.4.0-alpha.1 <0.5.0-0` |
 | v1.2.1–v1.2.3 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `>=0.3.0-0 <0.4.0-0` |
 | v1.1.5–v1.2.0 | `>=0.2.2-rc.2 <0.2.3-0`, `0.2.3-alpha.*` from `alpha.1`, `0.3.0-alpha.1` |
 | v1.0.0–v1.1.4 | `>=0.2.2-rc.2 <0.2.3-0` |
@@ -220,4 +222,4 @@ When upgrading from v1.x, an existing DSH default subagent model takes priority.
 
 The dispatch panel edits global settings by default. **Only for this session** saves a separate copy for the current session. Turning it off and confirming deletes the copy and restores global settings for that session.
 
-[All 29 settings and defaults](docs/configuration.md) · [Dispatch panel guide](docs/guide.md)
+[All 25 settings and defaults](docs/configuration.md) · [Dispatch panel guide](docs/guide.md) · Independent right-sidebar component **Prompts & Deliveries** (`orchestrator-digest`) can be toggled on the DSH Plugins page.

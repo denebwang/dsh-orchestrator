@@ -17,6 +17,7 @@ import {
   SCENARIO_ROUTING_REPLACEMENT,
   SCENARIO_ROUTING_RETIREMENT,
   dispatchRule,
+  liveToolGuidanceFor,
   mainAgentRule,
   toolGuidanceFor,
 } from '../lib/rules.js'
@@ -83,8 +84,29 @@ test('toolGuidanceFor returns frozen complete guidance for the four orchestrator
   assert.equal(seen.size, GUIDED_TOOLS.length)
 })
 
+test('liveToolGuidanceFor keeps one frozen identity with live text/retirement getters and static section/order', () => {
+  let locale = 'zh'
+  for (const name of GUIDED_TOOLS) {
+    const live = liveToolGuidanceFor(name, () => locale)
+    assert.ok(Object.isFrozen(live))
+    assert.deepEqual(Object.keys(live).sort(), ['order', 'retirement', 'section', 'text'])
+    assert.equal(live.section, TOOL_GUIDANCE_SECTION_PREFIX + name)
+    assert.equal(live.order, 'TOOL_SUBAGENT')
+    assert.equal(live.text, toolGuidanceFor(name, 'zh').text)
+    assert.match(live.text, /[\u4e00-\u9fff]/)
+    locale = 'en'
+    assert.equal(live.text, toolGuidanceFor(name, 'en').text)
+    assert.equal(live.retirement, toolGuidanceFor(name, 'en').retirement)
+    assert.doesNotMatch(live.text, /[\u4e00-\u9fff]/)
+    locale = 'zh'
+    assert.equal(live.text, toolGuidanceFor(name, 'zh').text)
+  }
+  assert.equal(liveToolGuidanceFor('unknown', () => locale), undefined)
+  assert.equal(liveToolGuidanceFor(null), undefined)
+})
+
 test('toolGuidanceFor is undefined for unknown and non-string names', () => {
-  for (const name of ['subagent', 'workflow', 'delegate_status_extra', 'worktree-manage', '', ' tool:delegate', 'tool:orchestrate', '__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+  for (const name of ['subagent', 'compress', 'delegate_status_extra', 'worktree-manage', '', ' tool:delegate', 'tool:orchestrate', '__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
     assert.equal(toolGuidanceFor(name), undefined, name)
   }
   for (const name of [undefined, null, 0, 1, true, {}, [], ['delegate'], Symbol('delegate')]) {
@@ -254,17 +276,17 @@ test('mainAgentRule capacity support leaves every existing conditional clause an
   const hint = formatSubagentCapacityHint(capacity)
   assert.equal(hint, '当前子代理并发容量 0/2（剩余 2），勿超额派发。')
 
-  const planning = mainAgentRule(allowed, { capacity, readOnlyEnabled: false })
+  const planning = mainAgentRule(allowed, { capacity })
   assert.ok(planning.startsWith('主代理仅规划，执行工作默认交给子代理。'))
   assert.ok(planning.includes('先用 delegate_status(edit) 更新'))
   assert.ok(planning.includes('须用 worktree_manage 评审后显式合回或丢弃。'))
-  assert.match(planning, /只读任务.*开启.*readOnlyEnabled.*勿虚构 writeScope/)
+  assert.match(planning, /只读任务须显式传 readOnly: true/)
   assert.match(planning, /不要用 shared 或空写域代替只读声明/)
   assert.ok(!planning.includes('isolation: "shared"'))
   assert.ok(planning.includes('复用时沿用当前写作用域和只读声明。') === false)
 
   const collaborative = mainAgentRule([DELEGATE_TOOL], {
-    capacity, mainAgentCollaborationEnabled: true, readOnlyEnabled: true, childReusePolicy: 'independent',
+    capacity, mainAgentCollaborationEnabled: true, childReusePolicy: 'independent',
   })
   assert.ok(collaborative.startsWith('主代理协同执行。'))
   assert.ok(collaborative.includes('独立模式下新建子代理，不用 send_message 唤醒已结算的子代理。'))
@@ -356,8 +378,8 @@ test('live expansion, saved results and cancellation live with their action, not
 test('root rule separates lease coordination from host permissions', () => {
   const cases = [
     ['default', mainAgentRule(['delegate', 'orchestrate', DELEGATE_STATUS_TOOL_NAME, 'worktree_manage'])],
-    ['readOnlyEnabled=false', mainAgentRule(['delegate', 'orchestrate'], { readOnlyEnabled: false })],
-    ['collaborative-independent', mainAgentRule(['delegate'], { mainAgentCollaborationEnabled: true, readOnlyEnabled: true, childReusePolicy: 'independent' })],
+    ['legacy-option-ignored', mainAgentRule(['delegate', 'orchestrate'], { readOnlyEnabled: false })],
+    ['collaborative-independent', mainAgentRule(['delegate'], { mainAgentCollaborationEnabled: true, childReusePolicy: 'independent' })],
   ]
   for (const [label, rule] of cases) {
     assert.match(rule, /writeScope 协调租约，非 OS ACL/, label)

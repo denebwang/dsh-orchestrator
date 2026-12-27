@@ -128,18 +128,15 @@ test('each scoped brief follows the worktree tool, read-only option and Team gui
   const { root, config, description } = declarations(t, { agentTeams: { isEnabled: () => true } })
   for (const worktree of [false, true]) {
     config.allowedTools = worktree ? [...toolsWithTeam, 'worktree_manage'] : [...toolsWithTeam]
-    for (const readOnly of [false, true]) {
-      config.readOnlyEnabled = readOnly
-      const single = description('delegate', root)
-      const batch = description('orchestrate', root)
-      assert.equal(single.includes('须用 worktree_manage 评审'), worktree)
-      assert.doesNotMatch(batch, /worktree_manage|readOnlyEnabled|主代理/)
-      assert.equal(single.includes('readOnlyEnabled'), !readOnly)
-      assert.equal(single.includes('显式传 readOnly: true'), readOnly)
-      assert.match(single, /本轮工具表限定主代理可调用范围，监管限制优先/)
-      assert.match(single, GUIDE)
-      assert.doesNotMatch(batch, GUIDE)
-    }
+    const single = description('delegate', root)
+    const batch = description('orchestrate', root)
+    assert.equal(single.includes('须用 worktree_manage 评审'), worktree)
+    assert.doesNotMatch(batch, /worktree_manage|readOnlyEnabled|主代理/)
+    assert.equal(single.includes('readOnlyEnabled'), false)
+    assert.equal(single.includes('显式传 readOnly: true'), true)
+    assert.match(single, /本轮工具表限定主代理可调用范围，监管限制优先/)
+    assert.match(single, GUIDE)
+    assert.doesNotMatch(batch, GUIDE)
   }
 })
 
@@ -155,10 +152,15 @@ test('an absent Team service or unavailable live Team root never breaks declarat
 test('the plugin gate and actual tool admission both suppress shared-goal guidance', (t) => {
   const { root, config, description } = declarations(t, { agentTeams: { isEnabled: () => true } })
   assert.doesNotMatch(description('delegate', root, new Set(['delegate', 'orchestrate'])), GUIDE)
+  // Legacy allowAgentTeam: false no longer gates Team tools or guidance.
   config.allowAgentTeam = false
+  assert.equal(description(TEAM_CREATE, root), 'Host Team creation')
+  assert.match(description('delegate', root), GUIDE)
+  // Excluding team_task_create via allowedTools suppresses both the tool and shared-goal guidance.
+  config.allowedTools = ['delegate', 'orchestrate']
   assert.doesNotMatch(description('delegate', root), GUIDE)
   assert.equal(description(TEAM_CREATE, root), undefined)
-  config.allowAgentTeam = true
+  config.allowedTools = undefined
   assert.equal(description(TEAM_CREATE, root), 'Host Team creation')
   assert.match(description('delegate', root), GUIDE)
 })
@@ -189,7 +191,7 @@ test('a session override suppresses guidance only for that root and can guide th
 function dispatchers() {
   const launches = []
   const dependencies = {
-    config: { readOnlyEnabled: true },
+    config: {},
     defineTool: (spec) => spec,
     subagents: {
       resolveMaxDepth: () => 2,
@@ -266,7 +268,7 @@ for (const name of ['delegate', 'orchestrate']) {
 
   test(`${name} rejects non-string Team IDs without launching workers`, async () => {
     const { launches, [name]: dispatch } = dispatchers()
-    const error = new RegExp(`${name}: "team_task_id" must be a string when provided`)
+    const error = new RegExp(`${name}："team_task_id" 提供时必须为字符串`)
     for (const value of [23, false, null, [], {}]) {
       await assert.rejects(dispatch({ team_task_id: value }), error)
     }

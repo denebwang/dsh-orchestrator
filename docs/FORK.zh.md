@@ -1,6 +1,6 @@
-# dsh-orchestrator Fork 说明（上游 v2.0.4）
+# dsh-orchestrator Fork 说明（上游 v2.1.2）
 
-本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.4`（tag `v2.0.4`，提交 `f62a485`）的个人功能 Fork，包版本 `2.0.4-fork.2`，面向 DSH `>=0.3.0-rc.1 <0.4.0-0`。已合入上游 v2.0.2–v2.0.4 全部变更（`orchestrate` 默认后台 Job 与分页 `result`/`cancel`、`worktree_manage(inspect)`、情形路由表迁至动态上下文、`src/client/` + `scripts/build-client.mjs` 前端拆源构建、`useConfigDraft` 统一暂存及 v2.0.4「仅当前会话」保存 hook 修复）。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
+本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.1.2`（tag `v2.1.2`，提交 `0c7d240`）的个人功能 Fork，包版本 `2.1.2-fork.1`，面向 DSH `>=0.4.0-alpha.1 <0.5.0-0`。目标为 DSH 0.4.0-rc.1，不再支持 0.3。保留上游双语界面和提示、子代理报告按轮读取、隔离方式切换和运行中立即应用配置。默认情况下，影响提示词与工具定义的改动在本轮结束后生效。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
 
 上游 v2 的逐行情形开关、备用路由、重试/回退、Worktree 复用与释放、原生会话状态等核心执行逻辑全部保留。除**命名路由预设**和**按会话手动开启的调度模式**外，本分支还增强主会话的完成通知。
 
@@ -74,6 +74,6 @@
 
 `test/fork-features.test.mjs` 覆盖预设严格格式、每预设默认子代理路线的校验/继承/切换/空路线与会话冻结、v2 逐行字段保留、摘要与提示词、全局/会话清除、调度默认 off、CAS 与 Remote 接口；`test/client.test.mjs` 增加工作台工具栏、顶部默认子代理编辑随预设保存与失败回滚、新建复制路线、明确改名、行内创建、两次点击删除、快速切换、调度错误隔离和全局快照测试。其余上游回归仅在行为刻意改变处更新预期：旧装配夹具通过测试专用的 `setSessionDispatchResolverForTests` 显式模拟历史默认开启，新默认测试不注册它。
 
-在仓库根目录使用 Node.js >= 22 运行 `npm test`（实际为 `node --test`）。完整测试套件在当前本机 Node 版本会跳过两个仅原生测试运行器提供的用例，其余全部应通过。部分视觉细节只能由真实 Web GUI 验证，自动化客户端测试覆盖的是组件树与状态流，不声称完成过截图验收。
+使用 Node.js >= 22 在仓库根目录运行 `node scripts/build-client.mjs --check` 和 `node --test`。部分视觉细节只能由真实 Web GUI 验证，自动化客户端测试覆盖的是组件树与状态流，不声称完成过截图验收。
 
 上游作者、版权与核心设计见 `LICENSE`、`package.json` 和原 README。本 Fork 不改变上游的模型、委派、Worktree、监管等核心执行路径。
