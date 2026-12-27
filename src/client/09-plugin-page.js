@@ -451,6 +451,7 @@ const inject = ['slots', 'locale', 'remote', 'remote.session', 'configForms']
 
 function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'orchestrator: dictionaries')
+  mountSettlementMarkdown(ctx)
   const sessionRemote = mountSessionRemote(ctx)
   ctx.effect(() => sessionRemote.dispose, 'orchestrator: session tools Remote')
   const scopes = { worker: ctx.configForms.get(WORKER.ns), orch: ctx.configForms.get(NS) }

@@ -1,8 +1,10 @@
 # dsh-orchestrator Fork 说明（上游 v2.0.4）
 
-本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.4`（tag `v2.0.4`，提交 `f62a485`）的个人功能 Fork，包版本 `2.0.4-fork.1`，面向 DSH `>=0.3.0-rc.1 <0.4.0-0`。已合入上游 v2.0.2–v2.0.4 全部变更（`orchestrate` 默认后台 Job 与分页 `result`/`cancel`、`worktree_manage(inspect)`、情形路由表迁至动态上下文、`src/client/` + `scripts/build-client.mjs` 前端拆源构建、`useConfigDraft` 统一暂存及 v2.0.4「仅当前会话」保存 hook 修复）。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
+本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.0.4`（tag `v2.0.4`，提交 `f62a485`）的个人功能 Fork，包版本 `2.0.4-fork.2`，面向 DSH `>=0.3.0-rc.1 <0.4.0-0`。已合入上游 v2.0.2–v2.0.4 全部变更（`orchestrate` 默认后台 Job 与分页 `result`/`cancel`、`worktree_manage(inspect)`、情形路由表迁至动态上下文、`src/client/` + `scripts/build-client.mjs` 前端拆源构建、`useConfigDraft` 统一暂存及 v2.0.4「仅当前会话」保存 hook 修复）。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
 
-上游 v2 的逐行情形开关、备用路由、重试/回退、Worktree 复用与释放、原生会话状态等核心执行逻辑全部保留。Fork 只维护两类本地功能：**命名路由预设**和**按会话手动开启的调度模式**。
+上游 v2 的逐行情形开关、备用路由、重试/回退、Worktree 复用与释放、原生会话状态等核心执行逻辑全部保留。除**命名路由预设**和**按会话手动开启的调度模式**外，本分支还增强主会话的完成通知。
+
+在主会话展开「子代理已完成」可用宿主的 Markdown 渲染器阅读收尾文本，点「查看原文」可切回原始通知。适用于进行中的上下文行和触发新轮次的通知。失败、取消、没有收尾文本、提前发送消息而省略收尾的通知继续由 DSH 显示。不改模型输入、持久化日志或子代理的交付方式，宿主未提供渲染工厂时回退到纯文本。
 
 `2.0.1-fork.1` 还包含默认子代理路线优先级修复：DSH 官方默认模型非空时，不能再被过期的旧 `workerProvider` / `workerModel` 遮蔽；旧预设继承当前作用域路线时也遵循这个优先级。显式保存的预设 `workerRoute` 与显式会话路线仍优先。客户端保存官方默认模型时同时清除过期的旧 provider/model 字段，只保留插件管理的思考强度。
 

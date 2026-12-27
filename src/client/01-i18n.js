@@ -7,6 +7,12 @@ const ROW_CONFIG_KEY = `${PACKAGE_NAME}#${NS}`
 const errorColor = 'var(--dsw-alias-state-error-primary, var(--dsw-alias-label-error, currentColor))'
 
 const zh = {
+  'settled.done': '子代理已完成',
+  'settled.source': '查看原文',
+  'settled.render': '渲染 Markdown',
+  'settled.expand': '展开结果',
+  'settled.collapse': '收起结果',
+  'settled.plain': 'Markdown 暂不可用，已显示纯文本。',
   'route.button': '调度模式',
   'route.title': '子代理调度设置',
   'route.worker': '默认子代理',
@@ -275,6 +281,12 @@ const zh = {
   'detail.expanded': '展开',
 }
 const en = {
+  'settled.done': 'Subagent completed',
+  'settled.source': 'Show source',
+  'settled.render': 'Render Markdown',
+  'settled.expand': 'Expand result',
+  'settled.collapse': 'Collapse result',
+  'settled.plain': 'Markdown is unavailable. Showing plain text instead.',
   'route.button': 'Dispatch',
   'route.title': 'Subagent dispatch settings',
   'route.worker': 'Default subagent',
