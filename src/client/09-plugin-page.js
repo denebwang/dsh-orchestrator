@@ -551,7 +551,9 @@ function apply(ctx) {
     )
   }
   for (const [name, spec, component] of [
-    ['conversation.session.panel.activity.item.details', { key: 'subagents' }, GovernanceDetails],
+    // DSH 0.4 rejects equal priorities for one key. Stay behind model tags
+    // (priority 0) in either load order and resume automatically on unload.
+    ['conversation.session.panel.activity.item.details', { key: 'subagents', priority: 10 }, GovernanceDetails],
     ['conversation.session.panel.environment.row', { id: 'orchestrator-governance', order: 20 }, GovernanceRow],
   ]) {
     ctx.slots.inject(name, () => ctx.slots.register({

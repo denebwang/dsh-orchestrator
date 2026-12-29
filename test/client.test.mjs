@@ -416,6 +416,11 @@ test('apply registers only the picker in input.right and keeps model catalog acc
     ['conversation.session.panel.activity.item.details', undefined, undefined, 'subagents', 'orchestrator'],
     ['conversation.session.panel.environment.row', 'orchestrator-governance', 20, undefined, 'orchestrator'],
   ])
+  // DSH 0.4 rejects a duplicate (slot, key, priority) in either load order.
+  // Model tags own the default subagents hover card; only our detail is a fallback.
+  const details = regs.find(({ opts }) => opts.key === 'subagents')
+  assert.ok(details.opts.priority > 0, 'yield the default subagents hover card to model tags')
+  assert.equal(regs[0].opts.priority ?? 0, 0)
   assert.equal(regs[1].comp, regs[2].comp)
   // No unscoped alias: the row slot is keyed by `<bundle>#<rowId>` only.
   assert.equal(regs.filter((r) => r.opts.name === 'plugins.row.config').length, 1)
