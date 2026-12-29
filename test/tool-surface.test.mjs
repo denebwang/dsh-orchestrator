@@ -1,3 +1,4 @@
+import { currentLocaleScope } from '../lib/locale.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
@@ -935,7 +936,13 @@ test('O1: registered() hides shadowed official tools without calling getAll', ()
   assert.equal(getAllCalls, 0, 'hidden get also stays O(1)')
   const projected = tools.registrations.get('glob', childAgent)
   assert.equal(projected, entries.get('glob'))
-  assert.equal(getAllCalls, 1, 'visible get reuses the cached projection pass')
+  assert.equal(getAllCalls, 0, 'unprojected child get stays O(1) without scanning getAll')
+  entries.set('compress', { name: 'compress' })
+  assert.equal(tools.registrations.get('compress', mainAgent), entries.get('compress'))
+  assert.equal(getAllCalls, 0, 'unprojected root get stays O(1) without scanning getAll')
+  entries.set(DELEGATE_TOOL, { name: DELEGATE_TOOL })
+  assert.ok(tools.registrations.get(DELEGATE_TOOL, mainAgent))
+  assert.equal(getAllCalls, 1, 'projected orchestrator tool get runs the projection pass')
   dispose()
   assert.equal(tools.registrations.getAll, counting)
 })
@@ -1163,4 +1170,48 @@ test('DSH 0.4.0 getRegistration() (prototype method) keeps registrations.get/get
   assert.equal(tools.getRegistration, Dsh040ToolsService.prototype.getRegistration)
   assert.equal(tools.getRegistration('delegate', mainAgent), entries.get('delegate'))
   assert.equal(tools.registrations.get('delegate', mainAgent), entries.get('delegate'))
+})
+
+test('perf regression: mainSurface resolves locale once per getAll and non-orchestrator get skips projection', () => {
+  const { tools, entries } = registryTools()
+  let localeCalls = 0
+  const readLocale = () => {
+    localeCalls += 1
+    return 'en'
+  }
+  const localeFor = () => currentLocaleScope() ?? readLocale()
+  const makeDynamicTool = (name) => ({
+    name,
+    get description() { return localeFor() === 'en' ? name + '-en' : name + '-zh' },
+    get parameters() { return { type: 'object', properties: { loc: { type: 'string', description: localeFor() } } } },
+    get guidance() { return { text: localeFor() === 'en' ? 'guide-en' : 'guide-zh' } },
+  })
+  for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL]) {
+    entries.set(name, makeDynamicTool(name))
+  }
+  for (let i = 0; i < 60; i += 1) {
+    entries.set(`tool_${i}`, { name: `tool_${i}`, description: 'plain' })
+  }
+  let getAllCalls = 0
+  const baseGetAll = tools.registrations.getAll
+  tools.registrations.getAll = (scope, ...args) => {
+    getAllCalls += 1
+    return baseGetAll(scope, ...args)
+  }
+  const dispose = installToolSurface({
+    tools,
+    allowed: [...ALLOWED, ...Array.from({ length: 60 }, (_, i) => `tool_${i}`)],
+    locale: localeFor,
+  })
+  const all = tools.registrations.getAll(mainAgent)
+  assert.ok(all.length >= 60)
+  assert.equal(getAllCalls, 1)
+  assert.equal(localeCalls, 1, 'mainSurface must resolve host locale once per getAll pass')
+  // Looking up all 60 plain tools via registrations.get must remain O(1) with zero extra getAll or locale calls
+  for (let i = 0; i < 60; i += 1) {
+    assert.equal(tools.registrations.get(`tool_${i}`, mainAgent), entries.get(`tool_${i}`))
+  }
+  assert.equal(getAllCalls, 1, '60 non-orchestrator get() calls must not invoke getAll()')
+  assert.equal(localeCalls, 1, '60 non-orchestrator get() calls must not resolve host locale')
+  dispose()
 })

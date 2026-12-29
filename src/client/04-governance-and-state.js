@@ -464,6 +464,8 @@ function createGlobalSnapshot(plugin, worker, catalog = catalogOf(plugin), offic
     superviseIntervalSeconds: intervalOf(plugin),
     superviseMaxNoticesPerChild: patrolCountOf(plugin),
     superviseUnlimited: unlimitedOf(plugin),
+    superviseReasoningSummaryEnabled: reasoningSummaryEnabledOf(plugin),
+    superviseReasoningSummaryMaxTokens: reasoningSummaryMaxTokensOf(plugin),
     allowedTools: [...allowedSetOf(plugin, catalog)],
   }
 }
@@ -601,7 +603,8 @@ const GLOBAL_DRAFT_FIELD_ORDER = [
   'autoRetryEnabled', 'autoRetryMaxAttempts', 'workerFallbackEnabled', 'workerFallbackMode',
   'workerFallbackRoutes', 'scenarioRoutingEnabled', 'scenarioRoutingEntries',
   'scenarioRoutingPresets', 'scenarioRoutingActivePreset',
-  'superviseIntervalSeconds', 'superviseMaxNoticesPerChild', 'superviseUnlimited', 'allowedTools',
+  'superviseIntervalSeconds', 'superviseMaxNoticesPerChild', 'superviseUnlimited',
+  'superviseReasoningSummaryEnabled', 'superviseReasoningSummaryMaxTokens', 'allowedTools',
 ]
 
 function configDraftSignature(snapshot, revisions) {
@@ -673,6 +676,10 @@ function useConfigDraft(options) {
     if (key === 'superviseUnlimited' && value === true) {
       delete c.validationErrors['superviseMaxNoticesPerChild']
       delete c.patch['superviseMaxNoticesPerChild']
+    }
+    if (key === REASONING_SUMMARY.enabledKey && value === false) {
+      delete c.validationErrors[REASONING_SUMMARY.key]
+      delete c.patch[REASONING_SUMMARY.key]
     }
     c.problem = null
     redraw()

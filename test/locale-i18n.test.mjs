@@ -231,6 +231,7 @@ test('all core modules render English cleanly with zero Chinese leakage and Chin
     ['switchNotice(off)', switchNoticeText(false, 'zh'), switchNoticeText(false, 'en')],
     ['handoffReminder', handoffRecencyReminder('zh'), handoffRecencyReminder('en')],
     ['supervisionHint', noticeHintFor('zh').join('\n'), noticeHintFor('en').join('\n')],
+    ['supervisionHintCollab', noticeHintFor('zh', { collaborative: true }).join('\n'), noticeHintFor('en', { collaborative: true }).join('\n')],
     ['retryPrompt', retryPromptText('c1', 1, 'zh'), retryPromptText('c1', 1, 'en')],
     ['fallbackPrompt', fallbackPromptText('c1', { provider: 'p', model: 'm' }, 1, 'zh'), fallbackPromptText('c1', { provider: 'p', model: 'm' }, 1, 'en')],
     ['unavailableNotice', unavailableNotice('c1', 3, 60_000, { locale: 'zh' }), unavailableNotice('c1', 3, 60_000, { locale: 'en' })],
@@ -524,4 +525,55 @@ test('DSH guidanceText simulation: captured tool.guidance reference stays live a
   for (const name of [DELEGATE_TOOL, ORCHESTRATE_TOOL, DELEGATE_STATUS_TOOL_NAME, WORKTREE_MANAGE_TOOL]) {
     assertHasChinese(guidanceText(captured.get(name)), `${name} [zh restored]`)
   }
+})
+
+test('perf regression: readSettingsLocalePreference reads active configEditor.entries() without calling settings.describe()', () => {
+  const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write')
+  let pref = 'en-US'
+  let describeCalls = 0
+  let entriesCalls = 0
+  const volatileConfig = {
+    [VOLATILE_WRITE]: true,
+    get: () => ({ preference: pref }),
+  }
+  const localeEntry = {
+    options: { id: 'locale' },
+    fiber: { state: 2, runtime: {}, effectiveConfig: volatileConfig },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'configEditor') {
+        return {
+          entries: () => {
+            entriesCalls += 1
+            return [{ options: { id: 'other' }, fiber: { state: 2, runtime: {}, effectiveConfig: {} } }, localeEntry]
+          },
+        }
+      }
+      if (name === 'settings') {
+        return {
+          describe: () => {
+            describeCalls += 1
+            return [{ ns: 'locale', value: { preference: pref } }]
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  assert.deepEqual(readSettingsLocalePreference(ctx), { hasSettings: true, preference: 'en' })
+  assert.equal(describeCalls, 0, 'must not call expensive settings.describe() when configEditor.entries() is available')
+  assert.equal(entriesCalls, 1)
+
+  // Live update through Volatile ref is reflected immediately without re-scanning entries or calling describe()
+  pref = 'zh-CN'
+  assert.deepEqual(readSettingsLocalePreference(ctx), { hasSettings: true, preference: 'zh' })
+  assert.equal(describeCalls, 0)
+  assert.equal(entriesCalls, 1, 'active locale entry reference is reused while fiber stays active')
+
+  // When fiber deactivates/reloads, entry lookup refreshes cleanly
+  localeEntry.fiber.state = 0
+  assert.deepEqual(readSettingsLocalePreference(ctx), { hasSettings: true, preference: undefined })
+  assert.equal(describeCalls, 0)
+  assert.equal(entriesCalls, 2)
 })
