@@ -71,10 +71,62 @@ test('registers a removable, localized layer only over supported chat rows; avoi
   const ctx = { slots, locale: { bind: () => key => key } }
   mountSettlementMarkdown(ctx)
   assert.deepEqual([...registered], ['context', 'turn-trigger'])
-  for (const dispose of slots.effects) dispose()
+  slots.effects()
   assert.equal(registered.size, 0)
   entries.push(entry('context'))
   entries[0].inject = () => ({})
   mountSettlementMarkdown(ctx)
   assert.equal(registered.size, 0)
+})
+
+test('cold start: follow late Chat registrations, yield to competing layers and cleanly unload', () => {
+  const seat = 'conversation.chat.node'
+  let listener, dispose
+  const entries = []
+  const add = row => { entries.push(row); listener?.() }
+  const remove = row => {
+    const index = entries.indexOf(row)
+    assert.notEqual(index, -1)
+    entries.splice(index, 1)
+    listener?.()
+  }
+  const slots = {
+    entries: () => entries,
+    inject(name, setup) { dispose = setup() },
+    subscribe(name, fn) {
+      assert.equal(name, seat); listener = fn
+      return () => { listener = undefined }
+    },
+    register(options, component) {
+      const row = { options, component, locale: options.locale }
+      add(row)
+      return () => remove(row)
+    },
+  }
+  mountSettlementMarkdown({ slots, locale: { bind: () => key => key } })
+  const native = key => ({ options: { key }, locale: 'chat', component() {} })
+  const layers = () => entries.filter(row => row.options.priority === -1)
+  assert.equal(entries.length, 0)
+  const context = native('context')
+  add(context)
+  const first = layers()[0]
+  assert.equal(first.options.key, 'context')
+  add(native('turn-trigger'))
+  listener()
+  assert.equal(layers().length, 2)
+  assert.equal(layers()[0], first)
+  const competitor = { options: { key: 'context', priority: -2 }, component() {} }
+  add(competitor)
+  assert.deepEqual(layers().map(row => row.options.key), ['turn-trigger'])
+  remove(competitor)
+  assert.equal(layers().length, 2)
+  remove(context)
+  assert.equal(layers().length, 1)
+  add(native('context'))
+  assert.equal(layers().length, 2)
+  const late = listener
+  dispose(); late()
+  assert.equal(listener, undefined)
+  assert.equal(entries.length, 2)
+  assert.equal(layers().length, 0)
 })

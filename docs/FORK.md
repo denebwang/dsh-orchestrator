@@ -1,6 +1,8 @@
-# dsh-orchestrator feature fork (upstream v2.1.2)
+# dsh-orchestrator feature fork (upstream v2.1.3)
 
-This repository is a personal feature fork of [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.1.2` (tag `v2.1.2`, commit `0c7d240`). Its package version is `2.1.2-fork.1`, targeting DSH `>=0.4.0-alpha.1 <0.5.0-0`. This release targets DSH 0.4.0-rc.1 and drops 0.3. It retains upstream bilingual UI and prompts, turn-specific worker reports, isolation switching and optional mid-turn configuration updates. Changes to prompts and tool definitions wait until turn end by default. It keeps the package name `@sshirkit/dsh-orchestrator` so it can replace the plugin installed in a personal DSH profile. It is not an official upstream release and is not published to npm.
+Includes the upstream 2.1.3 tool parameter fix: localized tool definitions keep the host-compiled JSON Schema, including required fields and object shapes.
+
+This repository is a personal feature fork of [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.1.3` (tag `v2.1.3`, commit `13615a2`). Its package version is `2.1.3-fork.1`, targeting DSH `>=0.4.0-alpha.1 <0.5.0-0`. This release targets DSH 0.4.0-rc.1 and drops 0.3. It retains upstream bilingual UI and prompts, turn-specific worker reports, isolation switching and optional mid-turn configuration updates. Changes to prompts and tool definitions wait until turn end by default. It keeps the package name `@sshirkit/dsh-orchestrator` so it can replace the plugin installed in a personal DSH profile. It is not an official upstream release and is not published to npm.
 
 All v2 core behavior is retained, along with **named routing presets** and **manually enabled, per-session dispatch mode**. In the parent conversation, expand **Subagent completed** to read the closing answer as Markdown or select **Show source** for the original notice. Both context rows and turn triggers are supported. Missing Markdown support falls back to text. Errors, cancellations, missing or omitted answers retain the native presentation. No model input or session log is changed.
 

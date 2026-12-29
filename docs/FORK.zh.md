@@ -1,6 +1,8 @@
-# dsh-orchestrator Fork 说明（上游 v2.1.2）
+# dsh-orchestrator Fork 说明（上游 v2.1.3）
 
-本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.1.2`（tag `v2.1.2`，提交 `0c7d240`）的个人功能 Fork，包版本 `2.1.2-fork.1`，面向 DSH `>=0.4.0-alpha.1 <0.5.0-0`。目标为 DSH 0.4.0-rc.1，不再支持 0.3。保留上游双语界面和提示、子代理报告按轮读取、隔离方式切换和运行中立即应用配置。默认情况下，影响提示词与工具定义的改动在本轮结束后生效。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
+同步 2.1.3 的工具参数修复：切换中英文时仍返回宿主编译后的 JSON Schema，避免丢失必填参数和对象结构。
+
+本仓库是上游 [`SShiRkiT/dsh-orchestrator`](https://github.com/SShiRkiT/dsh-orchestrator) `2.1.3`（tag `v2.1.3`，提交 `13615a2`）的个人功能 Fork，包版本 `2.1.3-fork.1`，面向 DSH `>=0.4.0-alpha.1 <0.5.0-0`。目标为 DSH 0.4.0-rc.1，不再支持 0.3。保留上游双语界面和提示、子代理报告按轮读取、隔离方式切换和运行中立即应用配置。默认情况下，影响提示词与工具定义的改动在本轮结束后生效。包名仍为 `@sshirkit/dsh-orchestrator`，用于直接替换个人 profile 中安装的插件；它不是上游官方发布，未发布到 npm。
 
 上游 v2 的逐行情形开关、备用路由、重试/回退、Worktree 复用与释放、原生会话状态等核心执行逻辑全部保留。除**命名路由预设**和**按会话手动开启的调度模式**外，本分支还增强主会话的完成通知。
 
